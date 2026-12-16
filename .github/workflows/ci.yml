@@ -200,6 +200,9 @@ jobs:
     name: rust (check + clippy + fast suites)
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      # Override the repository's local Kache wrapper: this job must compile from scratch.
+      RUSTC_WRAPPER: ""
     steps:
       - uses: actions/checkout@v4
         with:

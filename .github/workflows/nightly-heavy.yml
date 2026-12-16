@@ -99,6 +99,13 @@ jobs:
           rustup show
           cargo --version && rustc --version
 
+      - name: Set up Kache
+        uses: kunobi-ninja/kache-action@v1
+        with:
+          # No PR write permission is needed; statistics go to the job summary.
+          pr-comment: "false"
+          cache-key-prefix: kache-heavy
+
       - name: Cargo.lock is authoritative
         run: cargo metadata --locked --format-version 1 > /dev/null
 
@@ -109,8 +116,8 @@ jobs:
       - name: Cache cargo registry and git checkouts
         uses: actions/cache@v4
         with:
-          # Same reasoning as ci.yml: downloads are cached, `target/` is not, so every run is a
-          # genuine from-scratch build.
+          # Cache downloads separately from Kache's content-addressed compiler outputs.
+          # Do not restore target/: the PR workflow retains the uncached compilation gate.
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache

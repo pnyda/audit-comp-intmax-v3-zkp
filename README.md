@@ -135,6 +135,31 @@ every real-proof verifier deployment) against `contracts/plonky2-pin.json`. Tool
 Foundry v1.5.1 and the Rust nightly in `rust-toolchain.toml`. Bumping the submodule: stage the new
 gitlink, then `.github/ci/plonky2-pin.sh write` and update `contracts/foundry.lock`.
 
+### Rust compiler cache (Kache)
+
+Cargo uses [Kache](https://github.com/kunobi-ninja/kache) through
+`.cargo/config.toml`. Install it before building:
+
+```bash
+# Kache needs Rust 1.95+ to install from source, independently of this repo's older nightly.
+# Run outside the repo so its wrapper is not used while installing Kache itself.
+cd ~
+cargo +stable install kache --locked
+kache doctor --probe
+```
+
+Alternatively, use a [prebuilt package](https://ninja.kunobi.com/docs/kache/getting-started/installation).
+Keep both `kache` and its matching `kache-engine` on `PATH`. No global `kache init`
+is required: this repository already configures the compiler wrapper. Then run the
+usual Cargo commands from the repository; `kache stats --last-build` reports reuse.
+
+To build without Kache (including before installing it), use
+`RUSTC_WRAPPER= cargo build --release`. The per-PR Rust job deliberately disables
+the wrapper to preserve its clean-compilation guard for pinned path dependencies.
+Nightly heavy tests use the official Kache action with GitHub cache persistence;
+they still execute the tests and verify pinned inputs on every run. No remote
+cache credentials are required.
+
 ## Usage
 
 ```bash
