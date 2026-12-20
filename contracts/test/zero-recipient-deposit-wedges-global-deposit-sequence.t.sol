@@ -4,11 +4,14 @@ pragma solidity ^0.8.24;
 import {Test} from "forge-std/Test.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {IntmaxRollup} from "../src/IntmaxRollup.sol";
-import {MockPinnedMleVerifierV2} from "./helpers/MockPinnedMleVerifierV2.sol";
+import {BlobKZGVerifierExt} from "../src/BlobKZGVerifier.sol";
+import {IPinnedMleVerifierV2} from "../src/IPinnedMleVerifierV2.sol";
+import {PinnedMleVerifierV2} from "@mle/PinnedMleVerifierV2.sol";
+import {FixtureLib} from "../script/FixtureLib.sol";
 
 /// @notice PoC for `zero-recipient-deposit-wedges-global-deposit-sequence`.
-/// Attacks the unmodified `IntmaxRollup` L1 contract. Only the unrelated MLE verifier
-/// adapters (`MockPinnedMleVerifierV2`) passed to the constructor are stand-ins.
+/// Attacks the unmodified `IntmaxRollup` L1 contract wired with real `PinnedMleVerifierV2`
+/// adapters and `BlobKZGVerifierExt` (zero mocks).
 ///
 /// Demonstrates that any unprivileged EOA can submit a zero-value ETH deposit with
 /// `recipient == bytes32(0)`. `IntmaxRollup.deposit` accepts it, advances `depositCount`,
@@ -22,14 +25,19 @@ contract ZeroRecipientDepositWedgesGlobalDepositSequenceTest is Test {
     IntmaxRollup private rollup;
 
     function setUp() public {
+        (, PinnedMleVerifierV2 validityAdapter) = FixtureLib.deployPinnedMleV2(FixtureLib.loadMleConfig());
+        (, PinnedMleVerifierV2 withdrawalAdapter) =
+            FixtureLib.deployPinnedMleV2(FixtureLib.loadWithdrawalMleConfig());
+        bytes32 genesis = vm.parseJsonBytes32(FixtureLib.loadBlock(), ".genesis_state_root");
         rollup = new IntmaxRollup(
             makeAddr("fraudTreasury"),
-            new MockPinnedMleVerifierV2(block.chainid),
-            new MockPinnedMleVerifierV2(block.chainid),
-            bytes32(0),
+            IPinnedMleVerifierV2(address(validityAdapter)),
+            IPinnedMleVerifierV2(address(withdrawalAdapter)),
+            genesis,
             0.1 ether,
             0.001 ether
         );
+        rollup.setKzgVerifier(new BlobKZGVerifierExt());
     }
 
     function test_poc_zeroRecipientZeroValueDepositAccepted() external {
