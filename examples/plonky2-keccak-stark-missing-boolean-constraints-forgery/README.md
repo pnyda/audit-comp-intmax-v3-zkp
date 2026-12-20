@@ -40,7 +40,7 @@ As a result, an attacker can perturb round 23 of an otherwise honest 24-round `K
    - yields an invertible 2x2 linear system over Goldilocks setting `A''[x, 0]_{lo,hi}` to the exact target 64-bit word while leaving `A[x, x]` and `A[x, 0]` unchanged.
 3. **Bypassing downstream Plonky2 checks**: In `plonky2_keccak`'s `keccak256_circuit` (`src/circuit_utils.rs:67-73`), `perm_outputs[last][8..50]` are unconstrained virtual targets with no 32-bit range check, so the non-32-bit side-effect limbs in `A''[4, 0]` and `A''[*, y != 0]` satisfy all Plonky2 circuit constraints while `output[0..8]` hold the attacker's arbitrary 32-bit limbs.
 
-### End-to-End L1 Proof of Concept
+**End-to-End L1 Proof of Concept**
 
 In `WithdrawalCircuit::new` (`src/circuits/withdraw/withdrawal_circuit.rs:158, 203-208`), `pis_hash` is computed via `builder.keccak256::<C>(&inputs)` and registered as `pi[0..8]`. On L1, `IntmaxRollup._verifyWithdrawalSet` (`contracts/src/IntmaxRollup.sol:1924-1969`) verifies the compact MLE/WHIR proof under `withdrawalMleVerifier` and checks `_limbsMatchBytes32(pi, 0, pisHash)` against the caller-supplied `Withdrawal[]` batch.
 
@@ -49,7 +49,7 @@ The Foundry PoC in [`contracts/test/plonky2-keccak-stark-missing-boolean-constra
 - It uses the checked-in `contracts/test/data/lifecycle.json`, `contracts/test/data/withdrawal_payout.json`, and `contracts/test/data/lifecycle_validity_mle_config.json` to run the honest lifecycle (`registerChannel -> deposit(6) -> postBlock x3 -> finalize`).
 - Because upstream `contracts/test/data/withdrawal_mle_config.json` was generated **without** `--features authenticated-tail-receive`, this test uses the matching `--features authenticated-tail-receive` VK config (`contracts/test/data/plonky2-keccak-stark-missing-boolean-constraints-forgery/forged_withdrawal_mle_config.json`) generated directly by `build_channel_withdrawal` from unmodified commit `8a126b9584c7ec010b18515eb5615dba8fa643f4`.
 - An innocent victim deposits `100 ether` into `IntmaxRollup` after finalization (`totalEscrowed() == 100 ether + 6`).
-- An unprivileged attacker (`0xDeaDbeefdEAdbeefdEadbEEFdeadbeEFdEaDbeeF`, starting balance `0`) submits a single `forged_missing_boolean_withdrawal_mle.json` wire-v3 compact proof (122,676 bytes, `check_ctls` passing 100%) to `rollup.withdrawNative` (~8.37M gas, well under the 16,777,216 gas cap), drains `100 ether + 6 wei` via `rollup.withdraw`, and leaves `totalEscrowed() == 0` (only the poster's `3 ether` bonds remain).
+- An unprivileged attacker (`0xDeaDbeefdEAdbeefdEadbEEFdeadbeEFdEaDbeeF`, starting balance `0`) submits a single `forged_missing_boolean_withdrawal_mle.json` wire-v3 compact proof (122,932 bytes, `check_ctls` passing 100%) to `rollup.withdrawNative` (~6.42M gas, well under the 16,777,216 gas cap), drains `100 ether + 6 wei` via `rollup.withdraw`, and leaves `totalEscrowed() == 0` (only the poster's `3 ether` bonds remain).
 
 Run the Solidity PoC from `contracts/`:
 
@@ -58,7 +58,19 @@ forge test --use ~/.svm/0.8.29/solc-0.8.29 --offline \
   --match-path test/plonky2-keccak-stark-missing-boolean-constraints-forgery.t.sol -vv
 ```
 
-*(Note on fixture regeneration: `plonky2_keccak` is an unvendored git dependency pinned in `Cargo.lock` rather than in-tree source, and `starky` / `hashbrown` are not direct dependencies of this crate. To respect the no-patch-file rule without modifying `Cargo.toml` or vendoring `plonky2_keccak`, the pre-generated wire-v3 forged proof and matching `--features authenticated-tail-receive` config produced with only a witness-generator hook are included directly under `contracts/test/data/plonky2-keccak-stark-missing-boolean-constraints-forgery/`.)*
+Programmatic fixture generation (`examples/plonky2-keccak-stark-missing-boolean-constraints-forgery/main.rs` swaps `plonky2_keccak`'s two witness generators in `WithdrawalCircuit.data.prover_only.generators` with zero `.patch` files, zero vendoring of `plonky2_keccak`, and zero `src/` edits; `check_ctls` passes 100%):
+
+```bash
+cargo run --release --features authenticated-tail-receive --example plonky2-keccak-stark-missing-boolean-constraints-forgery
+```
+
+Verified output (exit code `0`):
+
+```text
+[poc] building deterministic lifecycle withdrawal chain (authenticated-tail-receive)...
+[poc] proving forged WithdrawalCircuit (missing boolean constraints in KeccakStark; check_ctls PASSES) target=0x1ead065ac9ae178dbb49de227a92cecabbc3efc0aa7810966864a9322c867da9...
+PASS: generated forged_withdrawal_mle_config.json and forged_missing_boolean_withdrawal_mle.json
+```
 
 # When
 

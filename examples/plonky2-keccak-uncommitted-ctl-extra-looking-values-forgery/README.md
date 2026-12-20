@@ -16,7 +16,7 @@ Because of a bug in how INTMAX3's Keccak256 proof component (`plonky2_keccak`) c
 
 This vulnerability breaks the soundness of the production `plonky2_keccak` gadget pinned in `Cargo.toml:55` and `Cargo.lock` (`2507786148ae6323d0ea547bf88e1752f901434e`, with `default-features = false` so `not-constrain-keccak` is disabled) and triggers a direct L1 invalid-state override on the unmodified `IntmaxRollup.sol`, `PinnedMleVerifierV2`, and `MleVerifierV2` contracts.
 
-The Solidity PoC (`contracts/test/plonky2-keccak-uncommitted-ctl-extra-looking-values-forgery.t.sol`) deploys the real, unmodified L1 contracts, executes the honest finalize lifecycle, adds a 100 ETH deposit from an innocent victim, and drains 100% of the rollup's escrowed ETH (`100 ETH + 6 wei`) to an unprivileged attacker address in a single `withdrawNative` transaction (~8.34M gas, well below the EIP-7825 16,777,216 gas cap).
+The Solidity PoC (`contracts/test/plonky2-keccak-uncommitted-ctl-extra-looking-values-forgery.t.sol`) deploys the real, unmodified L1 contracts, executes the honest finalize lifecycle, adds a 100 ETH deposit from an innocent victim, and drains 100% of the rollup's escrowed ETH (`100 ETH + 6 wei`) to an unprivileged attacker address in a single `withdrawNative` transaction (~6.42M gas, well below the EIP-7825 16,777,216 gas cap).
 
 # What
 
@@ -58,7 +58,7 @@ Because `ctl_challenges` depend only on `trace_cap`, a malicious prover can:
 
 Every Plonky2 gate, recursive Starky constraint, and CTL equation is satisfied identically, so both the unmodified Plonky2 verifier and the on-chain `PinnedMleVerifierV2` accept the resulting wire-v3 MLE/WHIR proof.
 
-## L1 Escrow Drain via `WithdrawalCircuit`
+**L1 Escrow Drain via `WithdrawalCircuit`**
 
 In `src/circuits/withdraw/withdrawal_circuit.rs:158, 203-208`, `WithdrawalCircuit` hashes `(withdrawal_hash, withdrawal_prover, ext_public_state_commitment, block_number)` using `builder.keccak256::<C>` into its registered public input `pis_hash`. On L1, `IntmaxRollup._verifyWithdrawalSet` (`contracts/src/IntmaxRollup.sol:1924-1969`) accepts any `PinnedMleVerifierV2`-verified proof where `extCommitment` is finalized and `pi[0..8]` matches `_withdrawalPisHash(fold(ws), withdrawalProver, extCommitment, wdBlockNumber)`.
 
@@ -66,7 +66,7 @@ By forging the final `keccak256` output of `WithdrawalCircuit` to match a payout
 
 The identical bug also breaks `ValidityCircuit` (`src/circuits/validity/block_hash_chain/validity_circuit.rs:154`), `ChannelCloseCircuit`, `CloseAssetBackingCircuit`, `CancelCloseCircuit`, `WithdrawalClaimCircuit`, and `PostCloseClaimCircuit`.
 
-## Reproduction
+**Reproduction**
 
 Run the Foundry PoC from `contracts/` against the real, unmodified `IntmaxRollup.sol`, `PinnedMleVerifierV2`, and `MleVerifierV2`:
 
@@ -82,16 +82,28 @@ Verified output (Solc 0.8.29, `via_ir = true`, offline):
 
 ```text
 Ran 1 test for test/plonky2-keccak-uncommitted-ctl-extra-looking-values-forgery.t.sol:Plonky2KeccakUncommittedCtlDrainPoC
-[PASS] test_uncommittedCtl_drainsIntmaxRollup() (gas: 77098611)
+[PASS] test_uncommittedCtl_drainsIntmaxRollup() (gas: 73097484)
 Logs:
-  finalize gas (lifecycle validity proof): 8456810
-  forged withdrawNative gas: 8339827
-  forged compact proof bytes: 121940
+  finalize gas (lifecycle validity proof): 6512714
+  forged withdrawNative gas: 6422911
+  forged compact proof bytes: 123828
 
-Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 71.56ms (48.74ms CPU time)
+Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 87.46ms (61.14ms CPU time)
 ```
 
-*(From-scratch Rust proof regeneration requires modifying the witness generator inside the external git dependency `plonky2_keccak` at commit `2507786148ae6323d0ea547bf88e1752f901434e`; per `AGENTS.md`, no `.patch` file is included here.)*
+Programmatic fixture generation (`examples/plonky2-keccak-uncommitted-ctl-extra-looking-values-forgery/main.rs` swaps `plonky2_keccak`'s two witness generators in `WithdrawalCircuit.data.prover_only.generators` with zero `.patch` files, zero vendoring of `plonky2_keccak`, and zero `src/` edits):
+
+```bash
+cargo run --release --features authenticated-tail-receive --example plonky2-keccak-uncommitted-ctl-extra-looking-values-forgery
+```
+
+Verified output (exit code `0`):
+
+```text
+[poc] building deterministic lifecycle withdrawal chain (authenticated-tail-receive)...
+[poc] proving forged WithdrawalCircuit (uncommitted CTL extra_looking_values) target=0x1ead065ac9ae178dbb49de227a92cecabbc3efc0aa7810966864a9322c867da9...
+PASS: generated forged_withdrawal_mle_config.json and forged_uncommitted_ctl_withdrawal_mle.json
+```
 
 # When
 

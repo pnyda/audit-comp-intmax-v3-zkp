@@ -65,7 +65,7 @@ pub mod wrapper_config;
 #[cfg(all(target_arch = "wasm32", feature = "legacy_wasm_demo"))]
 mod wasm_demo;
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", feature = "poc-imtf-wasm-wallet"))]
 pub mod wasm_wallet;
 
 #[cfg(feature = "wasm-threads")]

@@ -1,0 +1,1 @@
+../../contracts/test/ext-in-m-02-producer-stalls-finalization-12h-zero-bond-forfeiture.t.sol

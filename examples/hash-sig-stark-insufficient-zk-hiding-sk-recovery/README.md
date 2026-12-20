@@ -42,12 +42,12 @@ Therefore:
 
 Per ePrint 2024/1037 Theorem 6, honest-verifier zero-knowledge requires randomization degree `h >= |Q_bar|` (here `num_queries + 2 * 4 = 50`). Because `h = 8 << 50` and the opened evaluations heavily overdetermine the degree-15 polynomial (`~31 >= 16 = 2h`), Lagrange interpolation over any 16 distinct opened `(x_k, y_k)` pairs evaluated at `X = 1` recovers every limb of `sk_b` exactly.
 
-### Downstream Exploitation
+**Downstream Exploitation**
 
 1. **Direct L1 Theft on Partial Withdrawal (Burn)**: In `build_burn_send_token_at_base_nonce_decrypted` (`src/wallet_core.rs:3121`), `destination_recipient_pk` is the fixed public constant `RegevPk::padding()`, and `verify_channel_update_decrypted` (`src/regev/transfer_stark.rs:3002-3057`) does **not** bind `receiver_deltas[0].receiver_pk_g` (the L1 withdrawal address). Thus `inter_channel_tx.sender_hash_sig` is the sole binding between the delegate and `withdrawal_l1_address`. Holding the delegate's recovered `sk_b`, an attacker intercepts the unsigned `InterChannelDebitPayload`, replaces `receiver_pk_g` with `0xAttacker`, recomputes the public hashes and proposed state, reuses the unmodified `channel_update_zkp`, forges a valid production `sender_hash_sig`, and obtains N-of-N Falcon signatures from honest co-signers (`verify_inter_channel_send_transition_with_lookup` at `src/wallet_core.rs:4377`, invoked from `src/bin/channel_member.rs:13045`).
 2. **Stale / Cancelled `ChannelTx` Replay**: Because `verify_channel_tx_decrypted` does not bind `prev.digest` or `nonce`, an attacker with `sk_b` can take any dropped, timed-out, or rolled-back `ChannelTx` (while `before` is unchanged), update `anchor_digest`, forge a fresh `sender_hash_sig`, and replay it to honest co-signers.
 
-### PoC
+**PoC**
 
 Run the standalone PoC against the unmodified `intmax3_zkp` crate (no patches or feature flags required):
 
