@@ -21,11 +21,11 @@ This vulnerability is in scope and qualifies as **Critical** because it breaks z
 
 This issue is not a known issue and is distinct from any test-only or `NoLookupPoseidon2Air` notes.
 
-# What
+# Vulnerability
 
-INTMAX3 authorizes intra-channel and inter-channel transfers with `Poseidon2HashSigAir` (`src/regev/hash_sig.rs`), a Plonky3 STARK proving knowledge of a member's 9-limb `BabyBearSecretKey` (`sk_b`, ~278 bits of entropy) matching the public key `pk_b` and message digest `m`. The trace broadcasts all 9 limbs of `sk_b` verbatim across every row (`src/regev/hash_sig.rs:1296-1300`).
+INTMAX3 authorizes intra-channel and inter-channel transfers with `Poseidon2HashSigAir` (`src/regev/hash_sig.rs`), a Plonky3 STARK proving knowledge of a member's 9-limb `BabyBearSecretKey` (`sk_b`, ~278 bits of entropy: `9 * log2(2013265921) ≈ 278.16`) matching the public key `pk_b` and message digest `m`. The trace generator broadcasts all 9 limbs of `sk_b` verbatim across every row (`src/regev/hash_sig.rs:1296-1300`).
 
-`prove_hash_sig` (`src/regev/transfer_stark.rs:1011-1020`) runs under `RegevSecurityLevel::Production.config()` (`zk_config()`), which wraps `TwoAdicFriPcs` in `HidingFriPcs`. `HidingFriPcs::commit` (`vendor/p3-fri-0.5.3/src/hiding_pcs.rs:107-125`) interleaves `h = mat.height()` random rows with the `h` trace rows, producing a polynomial `P(X)` of degree `< 2h` per column (randomization degree `h`).
+`prove_hash_sig` (`src/regev/transfer_stark.rs:1011-1020`) runs under `RegevSecurityLevel::Production.config()` (`zk_config()`, `src/regev/transfer_stark.rs:264-269`), which wraps `TwoAdicFriPcs` in `HidingFriPcs`. `HidingFriPcs::commit` (`vendor/p3-fri-0.5.3/src/hiding_pcs.rs:109-135`) interleaves `h = mat.height()` random rows with the `h` trace rows, producing a polynomial `P(X)` of degree `< 2h` per column (randomization degree `h`).
 
 However, `Poseidon2HashSigAir` hardcodes `HASH_SIG_HEIGHT = 8` (`src/regev/hash_sig.rs:939-942`):
 
@@ -37,37 +37,54 @@ pub(crate) const HASH_SIG_HEIGHT: usize = HASH_SIG_REAL_ROWS.next_power_of_two()
 Therefore:
 
 - Each secret-key column polynomial `P(X)` has degree `< 2h = 16` (`h = 8` random rows), evaluated on a blowup-4 LDE domain of size `16 * 4 = 64` (`log_blowup = 2`).
-- `ZkFriSpec::PRODUCTION` (`vendor/regev-plonky3-5495eda/src/config.rs:148-154`) performs **`num_queries = 42`** FRI queries, each opening a full row of the main trace LDE matrix—including all 9 `sk_b` columns—at a publicly derivable point `x_k = g * omega_{64}^{bitrev_6(idx_k)}`.
-- Across 42 draws from a 64-element domain, the expected number of distinct opened points is `64 * (1 - (63/64)^42) ≈ 31` (with probability of `< 16` distinct points below `10^{-10}`), plus 8 additional linear constraints from `trace_local` / `trace_next` at `zeta` / `zeta_next`.
+- `ZkFriSpec::PRODUCTION` (`vendor/regev-plonky3-5495eda/src/config.rs:148-154`) performs `num_queries = 42` FRI queries, each opening a full row of the main trace LDE matrix—including all 9 `sk_b` columns—at a publicly derivable point `x_k = g * omega_{64}^{bitrev_6(idx_k)}`.
+- Across 42 draws from a 64-element domain, the expected number of distinct opened points is `64 * (1 - (63/64)^42) ≈ 30.97` (exact probability of `< 16` distinct points is `≈ 2.21 × 10^{-13}`), plus 8 additional base-field linear constraints from `trace_local` / `trace_next` at `zeta` / `zeta_next` in the degree-4 extension field `Challenge = BinomialExtensionField<Val, 4>` (`vendor/regev-plonky3-5495eda/src/config.rs:26`).
 
-Per ePrint 2024/1037 Theorem 6, honest-verifier zero-knowledge requires randomization degree `h >= |Q_bar|` (here `num_queries + 2 * 4 = 50`). Because `h = 8 << 50` and the opened evaluations heavily overdetermine the degree-15 polynomial (`~31 >= 16 = 2h`), Lagrange interpolation over any 16 distinct opened `(x_k, y_k)` pairs evaluated at `X = 1` recovers every limb of `sk_b` exactly.
+Per ePrint 2024/1037 Theorem 6, honest-verifier zero-knowledge requires randomization degree `h >= |Q_bar|` (here `num_queries + 2 * 4 = 50`). Because `h = 8 << 50` and the opened evaluations heavily overdetermine each degree-15 secret-key polynomial (`~31 >= 16 = 2h`), Lagrange interpolation over any 16 distinct opened `(x_k, y_k)` pairs evaluated at `X = 1` recovers every limb of `sk_b` exactly.
 
-**Downstream Exploitation**
+`Poseidon2HashSigAir` is the only production Plonky3 AIR affected; the Regev transfer AIRs pin `h = REGEV_N = 2048 >> 50`, and `NoLookupPoseidon2Air` is test/PoC-only.
 
-1. **Direct L1 Theft on Partial Withdrawal (Burn)**: In `build_burn_send_token_at_base_nonce_decrypted` (`src/wallet_core.rs:3121`), `destination_recipient_pk` is the fixed public constant `RegevPk::padding()`, and `verify_channel_update_decrypted` (`src/regev/transfer_stark.rs:3002-3057`) does **not** bind `receiver_deltas[0].receiver_pk_g` (the L1 withdrawal address). Thus `inter_channel_tx.sender_hash_sig` is the sole binding between the delegate and `withdrawal_l1_address`. Holding the delegate's recovered `sk_b`, an attacker intercepts the unsigned `InterChannelDebitPayload`, replaces `receiver_pk_g` with `0xAttacker`, recomputes the public hashes and proposed state, reuses the unmodified `channel_update_zkp`, forges a valid production `sender_hash_sig`, and obtains N-of-N Falcon signatures from honest co-signers (`verify_inter_channel_send_transition_with_lookup` at `src/wallet_core.rs:4377`, invoked from `src/bin/channel_member.rs:13045`).
-2. **Stale / Cancelled `ChannelTx` Replay**: Because `verify_channel_tx_decrypted` does not bind `prev.digest` or `nonce`, an attacker with `sk_b` can take any dropped, timed-out, or rolled-back `ChannelTx` (while `before` is unchanged), update `anchor_digest`, forge a fresh `sender_hash_sig`, and replay it to honest co-signers.
+# Exploit
 
-**PoC**
+**Who and when**: Any passive observer, relay, coordinator, counterparty, or single malicious co-signer who sees a single production `ChannelTx.sender_hash_sig` or `InterChannelTx.sender_hash_sig` proof generated by `prove_hash_sig(RegevSecurityLevel::Production, ...)` can recover the sender's full 278-bit `BabyBearSecretKey` (`sk_b`) and forge arbitrary valid proofs under `pk_b` in a fraction of a second on a single CPU core. This holds unconditionally for virtually every production proof (probability of fewer than 16 distinct queried indices is `≈ 2.21 × 10^{-13}`). Burn hijacking additionally requires the ability to intercept or relay the delegate's subsequent unsigned `InterChannelDebitPayload` before N-of-N Falcon co-signing.
 
-Run the standalone PoC against the unmodified `intmax3_zkp` crate (no patches or feature flags required):
+**Step 1 — Recover `sk_b` from one proof**:
+
+1. Obtain the public `proof_bytes` and public values `[pk_b || m]` from any single `ChannelTx` or `InterChannelTx` carrying `sender_hash_sig`, and decode `BatchProof<RegevZkStarkConfig>` via `postcard`.
+2. Replay the public verifier Fiat-Shamir transcript (`SerializingChallenger32<BabyBear, HashChallenger<u8, Keccak256Hash, 32>>`), observing the instance metadata, commitments, public values, opened extension-field evaluations (random, main trace local/next, quotient chunks), FRI commit-phase commitments, `final_poly`, and `log_arities`. Checking the commit and query PoW witnesses confirms bit-exact synchronization.
+3. Sample the 42 FRI query indices, shift each down to the 64-element main trace LDE domain (`main_idx = query_index >> height_shift`), and deduplicate. Map each distinct `main_idx` to its evaluation point `x_k = F::GENERATOR * omega_{64}^{bitrev_6(main_idx)}` and read the opened main-trace row from `qp.input_proof[1].opened_values[0]` (round 0 is the random commitment; round 1 is the main trace commitment).
+4. Take any 16 distinct `(x_k, y_k)` pairs and compute Lagrange interpolation at `X = 1` (row 0 of the trace domain `H`) for each of the 9 secret-key columns at offset `POSEIDON2_COLS + SEL_COLS + (0..9)`. This yields all 9 canonical limbs of the victim's exact `sk_b`.
+
+**Step 2 — Forge proofs and downstream exploitation**:
+
+With the recovered `sk_b`, the attacker calls `prove_hash_sig(RegevSecurityLevel::Production, &recovered_sk, &forged_m)` for any chosen digest `forged_m`, producing a valid proof accepted by `verify_hash_sig`, `verify_channel_tx_sender_hash_sig` (`src/wallet_core.rs:331`), `verify_inter_channel_tx_sender_hash_sig` (`src/wallet_core.rs:373`), and `verify_aggregate_manifest` (`src/wallet_core.rs:3329`) under the victim's registered `pk_b`.
+
+1. **Direct L1 theft on partial withdrawal (burn)**: In `build_burn_send_token_at_base_nonce_decrypted` (`src/wallet_core.rs:3121`), which delegates to `build_burn_send_with` (`src/wallet_core.rs:3148`), `destination_recipient_pk` is the fixed public constant `RegevPk::padding()` (`src/wallet_core.rs:3174`), and `verify_channel_update_decrypted` (`src/regev/transfer_stark.rs:3002-3057`) binds only `(sender_pk, recipient_pk, before, after, sender_delta, receiver_delta, amount, token_index)`—not `receiver_deltas[0].receiver_pk_g` (the L1 withdrawal address). Thus `inter_channel_tx.sender_hash_sig` is the sole binding between the delegate and `withdrawal_l1_address`. An attacker holding the delegate's recovered `sk_b` intercepts the unsigned `InterChannelDebitPayload`, swaps `receiver_deltas[0].receiver_pk_g` to `calculate_recipient_from_address(0xAttacker)`, recomputes the public hashes and `proposed_next_state` (`tx_hash`, `intmax_transfer_commitment`, `signed_small_block.message.tx_tree_root`, `settled_tx_chain`, `h2_tag`), keeps the unmodified `channel_update_zkp`, forges a valid production `sender_hash_sig`, and obtains N-of-N Falcon signatures from honest co-signers (`verify_inter_channel_send_transition_with_lookup` at `src/wallet_core.rs:4377`, invoked from `src/bin/channel_member.rs:13045`).
+2. **Stale / cancelled `ChannelTx` replay**: Because `verify_channel_tx_decrypted` (`src/regev/transfer_stark.rs:2853-2890`) binds only `(sender_pk, recipient_pk, before, enc_amount, after)` and not `prev.digest` or `nonce`, an attacker with `sk_b` can take any dropped, timed-out, or rolled-back `ChannelTx` (while `before` is unchanged), update `anchor_digest`, forge a fresh `sender_hash_sig`, and replay it to honest co-signers (`verify_slim_send_tx` / `verify_send_core`).
+
+# Reproduction
+
+Run the standalone PoC in `examples/hash-sig-stark-insufficient-zk-hiding-sk-recovery/main.rs` against the unmodified `intmax3_zkp` crate (no patches or feature flags required):
 
 ```bash
 cargo run --release --example hash-sig-stark-insufficient-zk-hiding-sk-recovery
 ```
 
-# When
+The PoC generates one honest production `prove_hash_sig` proof, verifies it, replays the public Keccak Fiat-Shamir transcript from only `proof_bytes` and `pvs`, interpolates the 9 `sk_b` columns at `X = 1` from 16 distinct FRI-queried points, asserts exact limb-for-limb key recovery, and forges a brand-new production proof for a different message that passes `verify_hash_sig` under the victim's `pk_b`.
 
-This vulnerability holds unconditionally for **every** production `Poseidon2HashSigAir` proof (`ChannelTx.sender_hash_sig` or `InterChannelTx.sender_hash_sig`) generated by `prove_hash_sig(RegevSecurityLevel::Production, ...)`, because `HASH_SIG_HEIGHT = 8` is hardcoded while `ZkFriSpec::PRODUCTION` performs `42` FRI queries over a `64`-element LDE domain (probability of fewer than 16 distinct queried indices is `< 10^{-10}`).
+Verified output:
 
-Burn hijacking additionally requires that the attacker can intercept or relay the delegate's subsequent unsigned `InterChannelDebitPayload` before N-of-N Falcon co-signing.
+```text
+PoC: recovered 31 distinct LDE points (only 16 needed to uniquely determine deg-<16 poly)
+PoC: EXACT 278-bit BabyBearSecretKey RECOVERED: [1999511539, 1588464357, 1163067089, 525448107, 28118701, 562086683, 491138928, 1798852223, 966119923]
+PoC: FORGED production hash-sig proof verified for victim's pk_b!
+```
 
-# Who
+(Because `HidingFriPcs` randomizes the transcript on every run, the exact count of distinct LDE points varies around `31`.)
 
-Any passive observer, relay, coordinator, counterparty, or single malicious co-signer who sees a single `ChannelTx` or `InterChannelTx` proof containing `sender_hash_sig` can recover the sender's `BabyBearSecretKey` (`sk_b`) and forge arbitrary valid A11 proofs in milliseconds on a single CPU core. For burn hijacking, any relay, MITM, or single malicious co-signer can steal 100% of a delegate's burned L1 funds even when all remaining co-signers are honest.
+# Fix
 
-# Recommendation
-
-1. Increase `HASH_SIG_HEIGHT` in `src/regev/hash_sig.rs` from `8` to at least `64` (preferably `128` for safety margin), so that `HidingFriPcs::commit` adds `h >= 64 > |Q_bar| = 50` random rows per column (the existing `SEL_PAD` rows already pad `5..HASH_SIG_HEIGHT`).
+1. Increase `HASH_SIG_HEIGHT` in `src/regev/hash_sig.rs:942` from `8` to at least `64` (preferably `128` for safety margin), so that `HidingFriPcs::commit` adds `h >= 64 > |Q_bar| = 50` random rows per column. `Poseidon2HashSigAir` and `generate_hash_sig_trace` already pad rows `5..HASH_SIG_HEIGHT` with `SEL_PAD` (`src/regev/hash_sig.rs:1097, 1292`), and `verify_hash_sig` derives `expected_db` from `HASH_SIG_HEIGHT` (`src/regev/transfer_stark.rs:1060`).
 2. Add a compile-time assertion ensuring `HASH_SIG_HEIGHT >= ZkFriSpec::PRODUCTION.num_queries + 2 * 4` so future parameter changes cannot reintroduce `h < |Q_bar|`.
 3. Implement `Zeroize` + `Drop` on `BabyBearSecretKey` (`src/regev/hash_sig.rs:171`) and zeroize `baby_seed` in `MemberKeys::generate_with_falcon` (`src/wallet_core.rs:214`).
 4. Independently consider binding `receiver_deltas[0].receiver_pk_g` (or the full burn descriptor) inside the E-2 withdrawal statement so `sender_hash_sig` is not the sole binding on the L1 withdrawal address.

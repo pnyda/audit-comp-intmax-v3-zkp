@@ -25,9 +25,9 @@ This vulnerability directly affects the unmodified L1 rollup contract `contracts
 
 Note on PoC modeling: `contracts/test/fraud-proof-evasion-replayed-valid-proof.t.sol` attacks the unmodified `IntmaxRollup` contract directly. Because generating a full PLONKY2/WHIR compact proof on the fly is not practical inside Foundry, the non-target verifier dependency is replaced with a minimal mock (`ReplayedProofFraudSemanticsVerifier`) that implements the exact classification semantics of `PinnedMleVerifierV2.compactFraudVerdictBody` (`contracts/lib/polygon-plonky2/mle/contracts/src/PinnedMleVerifierV2.sol:190-192`): valid proofs with matching public inputs return `MLE_VALID` (`1`), valid proofs with mismatched public inputs return `MLE_PI_MISMATCH` (`4`), and valid proofs never return `MLE_INVALID` (`0`).
 
-# What
+# Vulnerability
 
-`IntmaxRollup` protects against invalid or unprovable batches with a prepaid bond (`baseStake + unfinalized * postStake`) and permissionless fraud proofs (`fraudProof`, `contracts/src/IntmaxRollup.sol:1680-1706`). A proven fraud calls `_truncateSubmissions(submissionId, msg.sender, true)` (`contracts/src/IntmaxRollup.sol:2217-2252`), forfeiting the offender's `baseStake` plus `postStake` per truncated post (90% to the reporter via `FRAUD_REWARD_PERCENT` at `contracts/src/IntmaxRollup.sol:673`, 10% to `fraudTreasury`). In contrast, proof-free timeout removal after `FINALIZE_DEADLINE_BLOCKS = 3600` Ethereum blocks (`contracts/src/IntmaxRollup.sol:705`, ~12 hours) calls `_truncateSubmissions(submissionId, msg.sender, false)`, which returns early at `if (!forfeit) return;` (`contracts/src/IntmaxRollup.sol:2242`) with zero bond forfeiture.
+`IntmaxRollup` protects against invalid or unprovable batches with a prepaid bond (`baseStake + unfinalized * postStake`) and permissionless fraud proofs (`fraudProof`, `contracts/src/IntmaxRollup.sol:1675-1706`). A proven fraud calls `_truncateSubmissions(submissionId, msg.sender, true)` (`contracts/src/IntmaxRollup.sol:2217-2252`), forfeiting the offender's `baseStake` plus `postStake` per truncated post: 90% of the offender's forfeiture goes to the reporter (`FRAUD_REWARD_PERCENT` at `contracts/src/IntmaxRollup.sol:673`), while the remaining 10% (`FRAUD_TREASURY_PERCENT` at `contracts/src/IntmaxRollup.sol:674`) plus 100% of any other truncated producers' forfeited `postStake` go to `fraudTreasury`. In contrast, proof-free timeout removal after `FINALIZE_DEADLINE_BLOCKS = 5 * 60 * 12` (3,600 Ethereum blocks, ~12 hours, `contracts/src/IntmaxRollup.sol:705`) calls `_truncateSubmissions(submissionId, msg.sender, false)`, which returns early at `if (!forfeit) return;` (`contracts/src/IntmaxRollup.sol:2242`) with zero bond forfeiture.
 
 However, `_verifyFraud` (`contracts/src/IntmaxRollup.sol:2109-2177`) only convicts when `validityMleVerifier.fraudVerdictCompact(proofBytes, piHash)` returns `MLE_INVALID` (`0`). Whenever `proofBytes` is a cryptographically valid compact proof whose authenticated public inputs do not match `piHash`, `PinnedMleVerifierV2.compactFraudVerdictBody` (`contracts/lib/polygon-plonky2/mle/contracts/src/PinnedMleVerifierV2.sol:179-193`) returns `ENCODED_PI_MISMATCH` (`4`):
 
@@ -49,34 +49,52 @@ return verdict == MLE_INVALID;
 
 This non-convicting rule was added (the C-1 fix documented at `contracts/src/IntmaxRollup.sol:2130-2148`) because `Submission` created in `_submit` (`contracts/src/IntmaxRollup.sol:1531-1546`) stores `commitment`, `submitter`, `finalized`, `submittedAtBlock`, `postIndex`, and `stateRoot`, but never commits to `validityPIs.prover`, `initialBlockNumber`, or `expectedPiHash`. The comment assumes: "A mismatch proves only that the fraud prover supplied the wrong preimage — never that the submission is fraudulent."
 
-That assumption breaks in the reverse direction: because the contract cannot distinguish a lying challenger from a producer replaying a different batch's valid proof, an attacker can post an unprovable batch carrying any previously finalized valid compact proof `validProof0` as its blob payload:
-
-1. **Unfinalizable:** `finalize` (`contracts/src/IntmaxRollup.sol:1554-1641`) enforces `validityPIs.finalBlockNumber == _batchMetadata[submissionId].endBlockNumber` (line 1600), and `fullVerify` (`contracts/src/IntmaxRollup.sol:2054-2096`) enforces `initialExtCommitment == latestFinalizedStateRoot` and `_mlePublicInputsMatch(publicInputs, piHash)` (lines 2070, 2093). Because the batch includes an unprovable sub-block (e.g., a nonzero `keyIds` entry with a fabricated `txTreeRoot` lacking valid N-of-N Falcon signatures), no honest producer can generate a valid proof spanning across it either.
-2. **Unconvictable:** Calling `fraudProof(submissionId, stateRoot, validityPIs, validProof0)` with any `validityPIs` satisfying the on-chain state preconditions (`contracts/src/IntmaxRollup.sol:2125-2128`) causes `compactFraudVerdictBody` to accept `validProof0` and return `ENCODED_PI_MISMATCH` (`4`). `_verifyFraud` returns `false`, so no truncation or slashing occurs. Even supplying `validityPIs` from `validProof0`'s original batch either fails Precondition 2 or returns `MLE_VALID` (`1`), which also returns `false`.
-3. **Zero-forfeiture timeout and free repetition:** After `block.number > uint256(sub.submittedAtBlock) + FINALIZE_DEADLINE_BLOCKS` (`contracts/src/IntmaxRollup.sol:1696`), proof-free timeout removal deletes the submission with `forfeit = false`. `withdrawBond` (`contracts/src/IntmaxRollup.sol:1762-1771`) lets the attacker recover 100% of `baseStake + postStake`, or immediately reuse the untouched bond to post another unprovable batch carrying `validProof0`.
-
-As a secondary impact, if the unprovable sub-block sets a nonzero `keyIds` entry for a target `channelId`, `_postBlock` (`contracts/src/IntmaxRollup.sol:1182-1194`) calls `exitMaterializer.recordPost(postedChannel, currentBlockNumber)`, advancing that channel's `lastPostedBlock` and blocking its close materialization for the duration of the stall as well. The attack also works at `submissionId == 0` if the producer generates any dummy valid proof off-chain.
+That assumption breaks in the reverse direction: because the contract cannot distinguish a lying challenger from a producer replaying a different batch's valid proof, a valid compact proof attached to an unprovable batch can neither be finalized nor convicted by `fraudProof`.
 
 Note: `_verifyFraud` (`contracts/src/IntmaxRollup.sol:2125-2128`) also omits checks that `stateRoot == sub.stateRoot` and `validityPIs.finalBlockNumber == _batchMetadata[submissionId].endBlockNumber`. While benign while `MLE_PI_MISMATCH` is non-convicting, any fix that makes `MLE_PI_MISMATCH` convicting must enforce those bindings as well.
 
-Reproducing the PoC (from `contracts/`):
+# Exploit
+
+Any malicious or compromised allow-listed block producer (`isBlockProducer[attacker] == true` or `attacker == blockProducerAdmin`, checked at `contracts/src/IntmaxRollup.sol:1105-1107`) can exploit this under normal protocol conditions with no special gas-cap or network assumptions. It requires only L1 transaction/blob gas and a fully refundable posting bond (`baseStake + postStake`).
+
+1. **Obtain a valid proof:** Copy any previously finalized `ValidityCircuit` compact proof `validProof0` from Ethereum (zero proving compute), or generate a valid proof off-chain for a dummy transition (allowing the attack even at `submissionId == 0` before any honest finalization).
+2. **Post an unprovable batch replaying `validProof0`:** Call `postBlockAndSubmitGuarded(...)` (`contracts/src/IntmaxRollup.sol:1036-1049`) with a `SubBlock` containing an unprovable transition (e.g., a nonzero `keyIds` entry with a fabricated `txTreeRoot` lacking valid N-of-N Falcon signatures), an arbitrary `stateRoot`, and `validProof0` as the committed blob payload.
+3. **Unfinalizable:** `finalize` (`contracts/src/IntmaxRollup.sol:1554-1641`) enforces `stateRoot == sub.stateRoot` (line 1576) and `validityPIs.finalBlockNumber == _batchMetadata[submissionId].endBlockNumber` (line 1600), and `fullVerify` (`contracts/src/IntmaxRollup.sol:2054-2096`) enforces `initialExtCommitment == latestFinalizedStateRoot` (line 2070) and `_mlePublicInputsMatch(publicInputs, piHash)` (line 2093). Because the batch includes an unprovable sub-block, neither `validProof0` nor any proof generated by an honest producer spanning across it can finalize.
+4. **Unconvictable:** A challenger attests `validProof0` via `attestProofData` (`contracts/src/IntmaxRollup.sol:1710-1715`) and calls `fraudProof(submissionId, stateRoot, validityPIs, validProof0)` before `submittedAtBlock + 3600`. For any `validityPIs` satisfying the on-chain state preconditions (`contracts/src/IntmaxRollup.sol:2125-2128`), `compactFraudVerdictBody` accepts `validProof0` and returns `ENCODED_PI_MISMATCH` (`4`), causing `_verifyFraud` to return `false` with no truncation or slashing. Even supplying `validityPIs` from `validProof0`'s original batch either fails Precondition 2 or returns `MLE_VALID` (`1`), which also returns `false`.
+5. **Zero-forfeiture timeout and free repetition:** After `block.number > uint256(sub.submittedAtBlock) + FINALIZE_DEADLINE_BLOCKS` (`contracts/src/IntmaxRollup.sol:1696`), proof-free timeout removal (`proofBytes = ""`) calls `_truncateSubmissions(submissionId, msg.sender, false)`, deleting the submission with zero bond loss (`if (!forfeit) return;` at line 2242). The attacker can withdraw 100% of `baseStake + postStake` via `withdrawBond` (`contracts/src/IntmaxRollup.sol:1762-1771`) or immediately repeat step 2 to sustain a 24+ hour (indefinite) finalization stall until revoked via `setBlockProducer(attacker, false)` (`contracts/src/IntmaxRollup.sol:889-895`).
+
+As a secondary impact, if the unprovable sub-block sets a nonzero `keyIds` entry for a target `channelId`, `_postBlock` (`contracts/src/IntmaxRollup.sol:1182-1194`) calls `exitMaterializer.recordPost(postedChannel, currentBlockNumber)` (selector `0x194a42eb`), advancing that channel's `lastPostedBlock` and blocking its close materialization for the duration of the stall as well.
+
+# Reproduction
+
+The Solidity PoC lives at `contracts/test/fraud-proof-evasion-replayed-valid-proof.t.sol` (symlinked at `examples/fraud-proof-evasion-replayed-valid-proof/fraud-proof-evasion-replayed-valid-proof.t.sol`). It attacks the unmodified `IntmaxRollup` contract directly while using `ReplayedProofFraudSemanticsVerifier` to mirror `PinnedMleVerifierV2.compactFraudVerdictBody` (`contracts/lib/polygon-plonky2/mle/contracts/src/PinnedMleVerifierV2.sol:190-192`): returning `MLE_VALID` (`1`) on matching public inputs, `MLE_PI_MISMATCH` (`4`) on mismatched public inputs, and never `MLE_INVALID` (`0`).
+
+From `contracts/`, run:
 
 ```bash
 forge test --offline --match-path test/fraud-proof-evasion-replayed-valid-proof.t.sol -vv
 ```
 
-The test verifies that submission `0` finalizes cleanly with `validProof0`, submission `1` replays `validProof0` with an unprovable sub-block, `finalize(1, ...)` returns `false`, `fraudProof(1, ...)` returns `false` before timeout (leaving `nextSubmissionId == 2` and zero credits to `challenger` and `fraudTreasury`), timeout removal clears submission `1` after 3,601 blocks with zero bond forfeiture, and `maliciousProducer` withdraws 100% of `BASE_STAKE + POST_STAKE`.
+Observed output:
 
-# When
+```text
+Ran 1 test for test/fraud-proof-evasion-replayed-valid-proof.t.sol:FraudProofEvasionReplayedValidProofTest
+[PASS] test_maliciousProducerEvadesFraudProofByReplayingPriorValidProof() (gas: 595598)
+Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 1.46ms (501.23µs CPU time)
 
-This vulnerability holds whenever the unmodified `IntmaxRollup` and `PinnedMleVerifierV2` contracts are deployed and at least one cryptographically valid `ValidityCircuit` compact proof is available to the attacker (either copied from any prior finalized L1 submission or produced off-chain for a dummy transition). It applies under normal protocol conditions with no special gas-cap or network assumptions.
+Ran 1 test suite in 2.23ms (1.46ms CPU time): 1 tests passed, 0 failed, 0 skipped (1 total tests)
+```
 
-# Who
+The test verifies that:
+1. Submission `0` finalizes cleanly with `validProof0`.
+2. `maliciousProducer` posts submission `1` with an unprovable signed sub-block (`keyIds = [1]`, forged `txTreeRoot`) and replays `validProof0`.
+3. `finalize(1, ...)` returns `false`.
+4. `fraudProof(1, ...)` returns `false` before timeout, leaving `nextSubmissionId == 2` and zero credits in `pendingWithdrawals` for both `challenger` and `fraudTreasury`.
+5. After advancing `FINALIZE_DEADLINE_BLOCKS + 1` (3,601) blocks, proof-free timeout removal deletes submission `1` and resets `nextSubmissionId` to `1`.
+6. `bonds[maliciousProducer]` retains the full `BASE_STAKE + POST_STAKE` with `posted == 0`, and `maliciousProducer` withdraws 100% of it via `withdrawBond`.
 
-Any malicious or compromised allow-listed block producer (`isBlockProducer[attacker] == true`, or `blockProducerAdmin`) can trigger this vulnerability using only L1 transaction/blob gas and a fully refundable posting bond (`baseStake + postStake`). Zero proving compute is required when replaying a prior finalized proof from L1.
+# Fix
 
-# Recommendation
-
-1. **Commit the proof's `prover` address and `initialBlockNumber` (or `expectedPiHash`) on-chain at submission time:** Because a producer already has the validity proof ready when calling `postBlockAndSubmitGuarded`, require the producer to supply `prover` (and `initialBlockNumber`, constrained to a finalized/batch boundary) and store them in `Submission` (or fold them into `commitment`) inside `_submit` (`contracts/src/IntmaxRollup.sol:1531-1546`).
+1. **Commit the proof's `prover` address and `initialBlockNumber` (or `expectedPiHash`) on-chain at submission time:** Because a producer already has the validity proof ready when calling `postBlockAndSubmitGuarded` (`contracts/src/IntmaxRollup.sol:1036-1049`), require the producer to supply `prover` (and `initialBlockNumber`, constrained to a finalized/batch boundary) and store them in `Submission` (or fold them into `commitment`) inside `_submit` (`contracts/src/IntmaxRollup.sol:1531-1546`).
 2. **Make `MLE_PI_MISMATCH` convicting against a uniquely reconstructed on-chain `piHash`:** In `_verifyFraud` (`contracts/src/IntmaxRollup.sol:2109-2177`), derive `expectedPiHash` purely from on-chain state (`sub.initialBlockNumber`, `blockHashChainAt[sub.initialBlockNumber]`, `latestFinalizedStateRoot`, `meta.endBlockNumber`, `blockHashChainAt[meta.endBlockNumber]`, `sub.stateRoot`, and `sub.prover`) so the challenger has zero free inputs—explicitly binding `stateRoot == sub.stateRoot` and `finalBlockNumber == meta.endBlockNumber`—and treat `MLE_PI_MISMATCH` (`4`) as confirmed fraud (`return true`).
 3. **As defense in depth, consider slashing at least `postStake` on timeout removal** for submissions that expire unfinalized, so repeated unprovable submissions cannot be performed at zero bond cost even if a proof remains unevaluable.

@@ -22,9 +22,9 @@ It is a permissionless, negligible-cost (1 wei plus gas) permanent griefing / Do
 
 It is distinct from prior findings and known issues: while `IntmaxRollup.sol:816-823` intentionally guards materializer installation with `totalEscrowed != 0 || registeredTokenCount != 0` (pass-3 H2 fix), the corresponding admission check blocking deposits while `_channelExitMaterializer == address(0)` is missing from `deposit()`.
 
-# What
+# Vulnerability
 
-To ensure depositors can inspect the set-once exit satellite before placing value in escrow, `IntmaxRollup.registerSettlementManager(address manager)` (`contracts/src/IntmaxRollup.sol:800-839`) enforces `totalEscrowed == 0 && registeredTokenCount == 0` before setting `_channelExitMaterializer` (line 824) and calling `materializer.bindManager(manager)` (lines 828-836):
+To ensure depositors can inspect the set-once exit satellite before placing value in escrow, `IntmaxRollup.registerSettlementManager(address manager)` (`contracts/src/IntmaxRollup.sol:800-839`) enforces `totalEscrowed == 0 && registeredTokenCount == 0` when `_channelExitMaterializer` is still unset (line 823), before storing `_channelExitMaterializer = materializer` (line 824) and calling `materializer.bindManager(manager)` (lines 828-836):
 
 ```solidity
 if (installed == address(0)) {
@@ -35,9 +35,9 @@ if (installed == address(0)) {
 }
 ```
 
-`registerToken()` (`contracts/src/IntmaxRollup.sol:625-637`) is protected by `_requireDeployer()`, so only the deployer can increment `registeredTokenCount` (and `contracts/script/RegisterTokens.s.sol:82-94` explicitly checks that the settlement stack is attached first).
+`registerToken()` (`contracts/src/IntmaxRollup.sol:625-637`) is gated by `_requireDeployer()`, so only the deployer can increment `registeredTokenCount` (line 635), and `contracts/script/RegisterTokens.s.sol:82-94` explicitly checks that `channelExitMaterializer()` is nonzero first unless `ALLOW_NO_SETTLEMENT_STACK` is set.
 
-In contrast, `IntmaxRollup.deposit()` (`contracts/src/IntmaxRollup.sol:1266-1320`) is completely permissionless from the moment `IntmaxRollup` is constructed:
+In contrast, `IntmaxRollup.deposit()` (`contracts/src/IntmaxRollup.sol:1266-1320`) is completely permissionless from the moment `IntmaxRollup` is constructed and does not check `_channelExitMaterializer != address(0)`:
 
 ```solidity
 function deposit(bytes32 recipient, uint32 tokenIndex, uint256 amount, bytes32 auxData)
@@ -52,27 +52,49 @@ function deposit(bytes32 recipient, uint32 tokenIndex, uint256 amount, bytes32 a
     } else {
 ```
 
-Its only access guard is `releaseRuntime` (`contracts/src/IntmaxRollup.sol:179-186`), which checks `block.chainid == deploymentChainId`. It does not require `_channelExitMaterializer != address(0)`.
+Its only environment guard is `releaseRuntime` (`contracts/src/IntmaxRollup.sol:179-186`), which calls `_requireReleaseRuntime()` to enforce `block.chainid == deploymentChainId`.
 
-Because `CloseFundingMaterializer` (`contracts/src/CloseFundingMaterializer.sol:253`) and `ChannelSettlementManager` (`contracts/src/ChannelSettlementManager.sol:656, 785`) both pin the rollup as an `immutable` constructor argument, `IntmaxRollup` cannot receive `_channelExitMaterializer` in its constructor. In the shipped deployment flows, `registerSettlementManager()` is called in a later transaction after `IntmaxRollup` is already live:
+Because `CloseFundingMaterializer` pins `IntmaxRollup` as its `immutable rollup` (`contracts/src/CloseFundingMaterializer.sol:193, 253`) and `ChannelSettlementManager` pins `registry` (`contracts/src/ChannelSettlementManager.sol:656`) and `closeFundingMaterializer` (`contracts/src/ChannelSettlementManager.sol:785`) as `immutable` constructor arguments, `IntmaxRollup` cannot receive `_channelExitMaterializer` in its constructor. All shipped deployment scripts call `registerSettlementManager()` in a later transaction after `IntmaxRollup` is already deployed:
 
-- `contracts/script/Deploy.s.sol:55-69` deploys `IntmaxRollup` alone.
-- `contracts/script/DeployCloseCli.s.sol:225` requires `existingRollup != address(0) || block.chainid == 31337` on public chains because the backing bundle is scoped to the already-deployed rollup address, and attaches the settlement stack ending with `rollup.registerSettlementManager(address(manager))` at line 429.
+- `contracts/script/Deploy.s.sol:55-69` deploys `IntmaxRollup` alone (configuring only `setKzgVerifier` and `setBlockProducer`).
+- `contracts/script/DeployCloseCli.s.sol:225` enforces `require(existingRollup != address(0) || block.chainid == 31337, "public settlement requires existing rollup")` on public chains because the backing bundle is scoped to the already-deployed rollup address, and calls `rollup.registerSettlementManager(address(manager))` at line 429.
 - `doc/docs/deploy-runbook.md:194-199` specifies a 13-transaction existing-rollup attach sequence ending in `registerSettlementManager`.
-- `contracts/script/DeployWalletSettlement.s.sol:160` and `contracts/script/DeployPartialWithdrawalE2E.s.sol:148` likewise call `registerSettlementManager` after deploying `IntmaxRollup`, `CloseFundingMaterializer`, and `ChannelSettlementManager`.
+- Local-devnet scripts `contracts/script/DeployWalletSettlement.s.sol` (chain ID `31337`, reading `ROLLUP` at lines 58-59 and calling `registerSettlementManager` at line 160) and `contracts/script/DeployPartialWithdrawalE2E.s.sol` (chain ID `31337`, deploying `IntmaxRollup` at line 67 and calling `registerSettlementManager` at line 148) follow the same multi-transaction pattern.
 
-During this window—which spans minutes to hours in the production existing-rollup attach workflow, or even a single mempool front-run—any unprivileged address can execute:
+The only code line that decrements `totalEscrowed` in `IntmaxRollup.sol` is line 872 inside `_creditNativeEscrow` (lines 871-874), which is called only by:
 
-```solidity
-rollup.deposit{value: 1}(bytes32(0), 0, 1, bytes32(0));
-```
+- `creditChannelExit` (`contracts/src/IntmaxRollup.sol:862-869`, line 865), restricted to `msg.sender == _channelExitMaterializer` (still `address(0)`).
+- `withdrawNative` (`contracts/src/IntmaxRollup.sol:1820-1838`, line 1835), requiring a valid `WithdrawalCircuit` proof via `_verifyWithdrawalSet`.
 
-This increments `totalEscrowed` to `1` (`contracts/src/IntmaxRollup.sol:1280`). The only paths that decrement `totalEscrowed` in `IntmaxRollup.sol` are `_creditNativeEscrow` via `creditChannelExit` (lines 862-874, restricted to `msg.sender == _channelExitMaterializer`, which is still `address(0)`) and `_creditNativeEscrow` via `withdrawNative` (lines 1820-1838, requiring a valid withdrawal proof for the deposited recipient). Because `bytes32(0)` (or any arbitrary `bytes32` with an unknown preimage) is unspendable, `totalEscrowed` can never return to `0`. Every subsequent call to `registerSettlementManager()` for a real manager reverts permanently with `InvalidChannelExitManager()`.
+Therefore, any unspendable 1-wei native deposit made before `registerSettlementManager()` lands permanently locks `totalEscrowed >= 1` and prevents `_channelExitMaterializer` from ever being installed.
 
-The Foundry PoC at `contracts/test/l1-deposit-frontrun-bricks-materializer.t.sol` (symlinked inside this directory) exercises the unmodified `IntmaxRollup` and `CloseFundingMaterializer` contracts using a minimal manager stub and `MockPinnedMleVerifierV2` for non-target verifier adapters:
+# Exploit
 
-- `test_baseline_registerSettlementManagerSucceeds` verifies that without the front-run, `registerSettlementManager` installs `_channelExitMaterializer` and binds the manager.
-- `test_attack_oneWeiDepositFrontrunBricksMaterializerInstallation` verifies that a 1-wei `deposit` from an unprivileged attacker sets `totalEscrowed` to `1`, leaves `channelExitMaterializer()` as `address(0)`, and causes `registerSettlementManager` to revert with `InvalidChannelExitManager()`.
+Preconditions:
+
+- `IntmaxRollup` is deployed on a public chain with `_channelExitMaterializer == address(0)` and `totalEscrowed == 0`.
+- `IntmaxRollup` deployment and `registerSettlementManager(address(manager))` are not executed atomically in the same transaction (which matches all shipped deployment flows, including the multi-transaction existing-rollup attach sequence documented in `doc/docs/deploy-runbook.md:194-199`).
+
+Any unprivileged Ethereum account—requiring no keys, channel membership, or protocol roles—can execute the following steps:
+
+1. Wait for the `IntmaxRollup` deployment transaction to land on-chain (or observe the deployer's pending `registerSettlementManager()` transaction in the public mempool). In the production existing-rollup attach workflow, this window spans minutes to hours between `Deploy.s.sol` and the final step of `DeployCloseCli.s.sol`.
+2. Call `deposit()` with 1 wei of ETH and an unspendable recipient such as `bytes32(0)` (or any arbitrary `bytes32` with an unknown preimage):
+
+   ```solidity
+   rollup.deposit{value: 1}(bytes32(0), 0, 1, bytes32(0));
+   ```
+
+   This executes `totalEscrowed += amount` at `contracts/src/IntmaxRollup.sol:1280`, setting `totalEscrowed` to `1` while leaving `_channelExitMaterializer` at `address(0)`. In the Foundry PoC trace, this `deposit()` call frame uses `197,584` gas (excluding standalone transaction base and calldata gas).
+3. When the deployer subsequently calls `rollup.registerSettlementManager(address(manager))` for any real manager returning a nonzero `closeFundingMaterializer()`, `contracts/src/IntmaxRollup.sol:823` evaluates `totalEscrowed != 0` and reverts with `InvalidChannelExitManager()`.
+4. Because `bytes32(0)` is unspendable, no valid `WithdrawalCircuit` proof can debit the 1 wei via `withdrawNative`, and `creditChannelExit` cannot run while `_channelExitMaterializer == address(0)`. `totalEscrowed` can never return to `0`, so `_channelExitMaterializer` remains permanently unset and no real `ChannelSettlementManager` can ever bind to this `IntmaxRollup`.
+5. The deployer must abandon and redeploy `IntmaxRollup`, `CloseFundingMaterializer`, and `ChannelSettlementManager`. Because the attacker's cost is only 1 wei plus transaction gas, the attack is repeatable against every subsequent non-atomic deployment attempt.
+
+# Reproduction
+
+The Foundry PoC at `contracts/test/l1-deposit-frontrun-bricks-materializer.t.sol` (symlinked as `examples/l1-deposit-frontrun-bricks-materializer/l1-deposit-frontrun-bricks-materializer.t.sol`) tests the unmodified `IntmaxRollup` and `CloseFundingMaterializer` contracts alongside a minimal `DepositFrontrunMinimalManager` stub (exposing `closeFundingMaterializer()`, `registry()`, and `channelId()`) and `MockPinnedMleVerifierV2` for non-target verifier adapters:
+
+- `test_baseline_registerSettlementManagerSucceeds` verifies that without the front-run, `registerSettlementManager` sets `rollup.channelExitMaterializer()` to the materializer and binds the manager on channel `1`.
+- `test_attack_oneWeiDepositFrontrunBricksMaterializerInstallation` verifies that a 1-wei `deposit` from an unprivileged `attacker` sets `totalEscrowed()` to `1`, leaves `channelExitMaterializer()` at `address(0)`, and causes `registerSettlementManager` to revert with `InvalidChannelExitManager()`.
 
 Run from `contracts/`:
 
@@ -80,18 +102,16 @@ Run from `contracts/`:
 forge test --match-path test/l1-deposit-frontrun-bricks-materializer.t.sol -vv
 ```
 
-# When
+Observed output:
 
-This vulnerability holds whenever:
+```text
+Ran 2 tests for test/l1-deposit-frontrun-bricks-materializer.t.sol:L1DepositFrontrunBricksMaterializerTest
+[PASS] test_attack_oneWeiDepositFrontrunBricksMaterializerInstallation() (gas: 254609)
+[PASS] test_baseline_registerSettlementManagerSucceeds() (gas: 114223)
+Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 2.37ms (240.47µs CPU time)
+```
 
-- `IntmaxRollup` has been deployed on a public chain with `_channelExitMaterializer == address(0)` and `totalEscrowed == 0`.
-- `IntmaxRollup` deployment and `registerSettlementManager(address(manager))` are not executed atomically within the same transaction (which is true for all shipped deployment scripts and the production 13-transaction attach sequence documented in `doc/docs/deploy-runbook.md:194-199`).
-
-# Who
-
-Any unprivileged Ethereum account able to pay 1 wei plus transaction gas (~130k gas) can execute this attack permissionlessly during the deployment window or by front-running `registerSettlementManager()` in the public mempool, and can repeat it against every subsequent redeployment attempt. No keys, channel membership, or protocol roles are required.
-
-# Recommendation
+# Fix
 
 Apply one (or both) of the following fixes:
 

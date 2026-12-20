@@ -16,9 +16,9 @@ Bob's channel cannot accept the USDC transfer while open unless every co-signer 
 
 This vulnerability causes permanent freezing of user ERC-20 funds in the `IntmaxRollup` L1 escrow contract (`escrowedByToken[tokenIndex]`), which is a Critical impact in scope for the INTMAX V3 audit competition. It affects the production L1 settlement contract `contracts/src/CloseFundingMaterializer.sol` and can occur during normal multi-token operation without privileged access, cryptographic breaks, or assumptions outside the protocol's documented multi-channel design. It is distinct from known issues and prior findings (in particular, it is unrelated to concurrent-claim cursor stalling).
 
-# What
+# Vulnerability
 
-`CloseFundingMaterializer.claimLateIncoming` (`contracts/src/CloseFundingMaterializer.sol:506-511`) is the sole L1 recovery lane for finalized inter-channel (C2C) transfers that were not imported into a channel's signed state before closure. Before crediting the exit, it rejects any transfer whose base `tokenIndex` (`pi[55]`) is not present in the closed channel's immutable `manager.finalizedTokenRegistry`:
+`CloseFundingMaterializer.claimLateIncoming` (`contracts/src/CloseFundingMaterializer.sol:482-525`) is the sole L1 recovery lane for finalized inter-channel (C2C) transfers that were not imported into a channel's signed state before closure. Before crediting the exit, lines 506-511 reject any transfer whose base `tokenIndex` (`pi[55]`) is not present in the closed channel's immutable `manager.finalizedTokenRegistry`:
 
 ```solidity
 // contracts/src/CloseFundingMaterializer.sol:506-511
@@ -34,15 +34,41 @@ In INTMAX3's multi-token architecture, each channel's `token_registry` holds at 
 
 1. **Sender side does not check recipient's token registry:** `InterChannelSendUpdateWitness::verify` (`src/circuits/channel/state_update_verifier.rs:744-750`) resolves `inter_channel_tx.token_index` only against the sender channel's `prev_state.balance_state` via `resolve_token_slot`. Once the sender's `TxV2` finalizes on `IntmaxRollup`, the sender's balance and `channel_fund` are permanently debited.
 2. **Receiver side may be unable to import the token while open:** `InterChannelFundImportUpdateWitness::verify` (`src/circuits/channel/state_update_verifier.rs:902-905`) rejects tokens absent from the receiving channel's `token_registry`. Adding a token requires an N-of-N `TokenRegister` transition while open and below the 10-token cap; closing before import permanently freezes `finalizedTokenRegistry`.
-3. **The ZK proof itself allows unregistered tokens:** Neither `LateIncomingCircuit` (`src/circuits/channel/late_incoming_circuit.rs:110-188`, binding `q[56]` directly to `receive.transfer_witness.transfer.token_index` at line 133) nor `PostCloseClaimCircuit::new_late_binding()` (`src/circuits/channel/post_close_claim_circuit.rs:420-505`) constrains `token_index` to appear in `H1.token_registry`.
-4. **Downstream L1 accounting already supports any rollup-registered token:** `CloseFundingMaterializer.claimLateDeposit` (`contracts/src/CloseFundingMaterializer.sol:535-573`) omits the `finalizedTokenRegistry` check, and `IntmaxRollup.creditChannelExit` (`contracts/src/IntmaxRollup.sol:862-879`), `ChannelSettlementManager.creditLateIncoming` (`contracts/src/ChannelSettlementManager.sol:1656-1661`), `ChannelSettlementManager.pullChannelTokenFunds` / `_pullChannelFunds` (`contracts/src/ChannelSettlementManager.sol:1700-1738`), and `ChannelSettlementManager.claimWithdrawalCredit` (`contracts/src/ChannelSettlementManager.sol:1744-1770`) all resolve `tokenAddressOf(tokenIndex)` directly against the rollup registry.
-5. **No alternative exit path exists:** `submitPostCloseClaim` (`ChannelSettlementManager.sol:1629-1652`) only handles already-imported `IMUI` accumulator leaves and also checks `finalizedTokenRegistry`; `submitWithdrawalClaim` (`ChannelSettlementManager.sol:1589-1592`) only claims signed `H1` slot balances; `claimLateDeposit` only refunds L1 deposits (`ReceiveDeposit`); `cancelClose` (`ChannelSettlementManager.sol:1298-1299`) requires `pendingClose.active`, so a `Closed` channel cannot be reopened; and `withdrawERC20` requires a burn `SendTx` from a live channel.
+3. **The ZK proof itself allows unregistered tokens:** Neither `LateIncomingCircuit::new` (`src/circuits/channel/late_incoming_circuit.rs:110-188`, binding `q[56]` directly to `receive.transfer_witness.transfer.token_index` at line 133) nor `PostCloseClaimCircuit::new_late_binding()` / `Self::build(true)` (`src/circuits/channel/post_close_claim_circuit.rs:355-620`, binding `token_index` at line 430 and `token_count`/`token_registry` at lines 469-496 without linking them) constrains `token_index` to appear in `H1.token_registry`.
+4. **Downstream L1 accounting already supports any rollup-registered token:** `CloseFundingMaterializer.claimLateDeposit` (`contracts/src/CloseFundingMaterializer.sol:535-573`) omits the `finalizedTokenRegistry` check, `IntmaxRollup.creditChannelExit` (`contracts/src/IntmaxRollup.sol:862-879`) and `ChannelSettlementManager.creditLateIncoming` (`contracts/src/ChannelSettlementManager.sol:1656-1661`) operate directly on the base `tokenIndex` without reading `finalizedTokenRegistry`, and `ChannelSettlementManager.pullChannelTokenFunds` / `_pullChannelFunds` (`contracts/src/ChannelSettlementManager.sol:1700-1738`) and `ChannelSettlementManager.claimWithdrawalCredit` (`contracts/src/ChannelSettlementManager.sol:1744-1780`) resolve `registry.tokenAddressOf(tokenIndex)` directly against the rollup's canonical registry (`IntmaxRollup.sol:590`).
+5. **No alternative exit path exists:** `submitPostCloseClaim` (`contracts/src/ChannelSettlementManager.sol:1629-1652`) only handles already-imported `IMUI` accumulator leaves and also checks `finalizedTokenRegistry` (lines 1634-1638); `submitWithdrawalClaim` (`contracts/src/ChannelSettlementManager.sol:1589-1592`) only claims signed `H1` slot balances; `claimLateDeposit` (`contracts/src/CloseFundingMaterializer.sol:535-573`) only refunds L1 deposits (`ReceiveDeposit`); `cancelClose` (`contracts/src/ChannelSettlementManager.sol:1298-1299`) requires `pendingClose.active`, so a `Closed` channel cannot be reopened; and `IntmaxRollup.withdrawERC20` (`contracts/src/IntmaxRollup.sol:1856`) requires a burn `SendTx` from a live channel.
 
 The check in `claimLateIncoming` appears to have been copied from `ChannelSettlementManager.submitPostCloseClaim`, where requiring membership in `finalizedTokenRegistry` is valid because only already-imported state is claimed—whereas `claimLateIncoming` exists specifically for unimported transfers.
 
-**Proof of Concept:**
+# Exploit
 
-`contracts/test/late-incoming-unregistered-token-freeze.t.sol` exercises the unmodified production `CloseFundingMaterializer` and `ChannelSettlementManager` contracts (mocking only the unrelated rollup ledger `LateReceiptRollup` and MLE verifier adapter `MockPinnedMleVerifierV2`). It registers `OTHER_TOKEN = 99` on the rollup with escrowed ERC-20 balance while the closed channel has `finalizedTokenRegistry = [0, 55]`, submits a valid 59-limb `LateIncoming` proof for `OTHER_TOKEN = 99`, verifies `claimLateIncoming` reverts with `CloseFundingMaterializer.InvalidLateIncoming()` leaving the escrow trapped, and contrasts this with an identical proof for `TOKEN = 55` succeeding end-to-end through `claimLateIncoming` → `pullChannelTokenFunds` → `claimWithdrawalCredit`.
+Any participant in any channel that has token `T` registered can trigger this—either inadvertently during normal multi-token operation or maliciously to grieve/freeze funds sent to a target channel whose token registry lacks `T`. No privileged role, collusion, or cryptographic break is required.
+
+Preconditions:
+
+- A rollup has at least one ERC-20 token `T` (`tokenIndex != 0`) registered via `registerToken` and escrowed in `IntmaxRollup.escrowedByToken[T]`.
+- Channel A holds token `T` in its `token_registry` (e.g., `[0, T]`).
+- Channel B does not include `T` in its `finalizedTokenRegistry` when it closes (e.g., `[0]` or `[0, U]` with `U != T`, because Channel B never registered `T`, already had `MAX_CHANNEL_TOKENS = 10` other tokens, co-signers were unavailable/uncooperative to sign a `TokenRegister` transition, or Channel B closed while the transfer was in flight).
+
+Step-by-step mechanics:
+
+1. A participant in Channel A constructs and gets co-signers to sign an inter-channel transfer of `amount` units of token `T` addressed to a participant slot in Channel B (using Channel B's `channel_id` and recipient slot credentials). Because `InterChannelSendUpdateWitness::verify` only checks Channel A's `token_registry`, the transfer is valid even though Channel B lacks `T`.
+2. The block producer posts and finalizes Channel A's `TxV2` on `IntmaxRollup`, permanently debiting `amount` of token `T` from Channel A's `channel_fund` and L2 `asset_tree_root`.
+3. Channel B cannot import the transfer while open (`InterChannelFundImportUpdateWitness::verify` rejects `T`) or closes before importing it. Once `finalizeCloseGuarded` and `materializeSignedHead` complete, `managerB.finalizedTokenRegistry` is permanently immutable without `T`, and `lateBalanceStateCommitment[channelB]` is initialized.
+4. The recipient in Channel B generates a valid 59-limb `LateIncomingCircuit` proof consuming the finalized transfer of token `T` (with `pi[55] = T` and `pi[56..57] = amount`). This proof is legitimately producible because neither `LateIncomingCircuit` nor `PostCloseClaimCircuit::new_late_binding()` checks membership of `token_index` in `H1.token_registry`.
+5. Calling `CloseFundingMaterializer.claimLateIncoming(managerB, proof)` unconditionally reverts at `contracts/src/CloseFundingMaterializer.sol:511` with `InvalidLateIncoming()` because `T` is absent from `managerB.finalizedTokenRegistry`.
+6. With Channel A permanently debited on L2, Channel B permanently `Closed`, and no other L1 exit path for unimported C2C transfers, `amount` units of token `T` remain permanently frozen in `IntmaxRollup.escrowedByToken[T]`.
+
+# Reproduction
+
+The Foundry PoC is at `contracts/test/late-incoming-unregistered-token-freeze.t.sol` (symlinked at `examples/late-incoming-unregistered-token-freeze/late-incoming-unregistered-token-freeze.t.sol`).
+
+`PoC_LateIncomingUnregisteredTokenFreeze` deploys and exercises the unmodified production `CloseFundingMaterializer` and `ChannelSettlementManager` contracts (mocking only the unrelated rollup ledger `LateReceiptRollup` and MLE verifier adapter `MockPinnedMleVerifierV2`). It:
+
+- Closes a channel with `finalizedTokenRegistry = [0, 55]` (`finalizedTokenCount = 2`).
+- Registers `OTHER_TOKEN = 99` on the rollup with `1e30` escrowed ERC-20 balance.
+- Submits a valid 59-limb `LateIncoming` proof for `OTHER_TOKEN = 99` (`pi[55] = 99`) addressed to `alice`, asserts `claimLateIncoming` reverts with `CloseFundingMaterializer.InvalidLateIncoming()`, and confirms `rollup.escrow(OTHER_TOKEN)` remains `1e30`, `manager.lateIncomingFundAmount(OTHER_TOKEN)` remains `0`, and `alice` receives `0`.
+- Contrasts this with an identical proof structure for `TOKEN = 55` (present in `finalizedTokenRegistry`), which succeeds end-to-end through `claimLateIncoming` → `pullChannelTokenFunds` → `claimWithdrawalCredit`.
 
 Run from `contracts/`:
 
@@ -50,19 +76,17 @@ Run from `contracts/`:
 forge test --match-path test/late-incoming-unregistered-token-freeze.t.sol -vv
 ```
 
-# When
+Verified output:
 
-This vulnerability holds whenever:
+```text
+Ran 1 test for test/late-incoming-unregistered-token-freeze.t.sol:PoC_LateIncomingUnregisteredTokenFreeze
+[PASS] test_poc_lateIncomingRevertsForRollupRegisteredTokenNotInChannelRegistry() (gas: 858359)
+Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 7.09ms (1.23ms CPU time)
 
-- A rollup has at least one ERC-20 token `T` (`tokenIndex != 0`) registered and escrowed in `IntmaxRollup.escrowedByToken[T]`.
-- Channel A holds token `T` in its `token_registry` and finalizes an inter-channel transfer of `T` to a participant in Channel B.
-- Channel B does not include `T` in its `finalizedTokenRegistry` when it closes (because Channel B never registered `T`, already had `MAX_CHANNEL_TOKENS = 10` other tokens, co-signers were unavailable/uncooperative to sign a `TokenRegister` transition, or Channel B closed while the transfer was in flight).
+Ran 1 test suite in 8.21ms (7.09ms CPU time): 1 tests passed, 0 failed, 0 skipped (1 total tests)
+```
 
-# Who
-
-Any participant in any channel that has token `T` registered can trigger this—either inadvertently during normal multi-token operation or maliciously to grieve/freeze funds sent to a target channel whose token registry lacks `T`. No privileged role, collusion, or cryptographic attack is required.
-
-# Recommendation
+# Fix
 
 In `CloseFundingMaterializer.claimLateIncoming` (`contracts/src/CloseFundingMaterializer.sol:506-511`), replace the `manager.finalizedTokenRegistry` membership loop with a check against the rollup's canonical token registry:
 
