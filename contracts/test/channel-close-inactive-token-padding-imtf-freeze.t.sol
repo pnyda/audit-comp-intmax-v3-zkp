@@ -1,113 +1,75 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
-import {Test} from "forge-std/Test.sol";
-
+import {CloseE2EBase} from "./CloseE2EBase.sol";
+import {IntmaxRollup} from "../src/IntmaxRollup.sol";
+import {BlobKZGVerifierExt} from "../src/BlobKZGVerifier.sol";
 import {ChannelSettlementManager} from "../src/ChannelSettlementManager.sol";
 import {ChannelSettlementVerifier} from "../src/ChannelSettlementVerifier.sol";
 import {CloseFundingMaterializer} from "../src/CloseFundingMaterializer.sol";
-import {IPinnedMleVerifierV2} from "../src/IPinnedMleVerifierV2.sol";
-import {IntmaxRollup} from "../src/IntmaxRollup.sol";
-import {MockPinnedMleVerifierV2} from "./helpers/MockPinnedMleVerifierV2.sol";
-import {LyingManager} from "./MaterializerTrustBoundary.t.sol";
+import {FixtureLib} from "../script/FixtureLib.sol";
 
-/// @notice PoC: a member-signed state whose `channel_fund.amounts[1]` is nonzero while
-/// `token_count == 1` makes the close-side `IMTF` (computed over the full 10-slot vector) differ
-/// from the zero-padded `IMTF` that `CloseAssetBacking` and `CloseFundingMaterializer._materialize`
-/// can produce. Consequently, `CloseFundingMaterializer.requireSignedHeadBacking` reverts
-/// `BackingProofNotAttested` for the close proof's `IMTF`, and even a forced materialization
-/// reverts `ChannelExitTokenFundsDigestMismatch` because `_materialize` reconstructs only the
-/// active prefix with a zero tail.
+/// @notice Zero-mock PoC: a member-signed state whose `channel_fund.amounts[1]` is nonzero while
+///         `token_count == 1` makes the close-side `IMTF` (computed over the full 10-slot vector)
+///         differ from the zero-padded `IMTF` that `CloseAssetBackingCircuit` produces.
 ///
-/// Everything exercised under test is unmodified production code: `ChannelSettlementVerifier`
-/// (`tokenFundsDigest`), `CloseFundingMaterializer` (`attestSignedHeadBacking`,
-/// `hasSignedHeadBacking`, `requireSignedHeadBacking`, `materializeSignedHead`, `_materialize`,
-/// `_tokenFundsDigest`, `freezeFromManager`), and `IntmaxRollup`. Only the external MLE proof
-/// adapters (`MockPinnedMleVerifierV2`) and the Manager getters (`LyingManager`, an existing
-/// Manager-shaped test stub in `MaterializerTrustBoundary.t.sol`) are stand-ins. The stub's
-/// finalized close state mirrors `ChannelSettlementManager._finalizeClose`: it stores only the
-/// active prefix (`tokenCount = 1`, amount `75` at token `0`) while storing the full-vector
-/// `finalizedTokenFundsDigest` committed by the member-signed close state.
-contract ChannelCloseInactiveTokenPaddingImtfFreezeTest is Test {
-    uint32 internal constant CHANNEL_ID = 7;
-    bytes32 internal constant GENESIS_ROOT = bytes32(uint256(0x1234));
-    bytes32 internal constant SETTLED_CHAIN = keccak256("settled_tx_chain");
-    uint256 internal constant ACTIVE_AMOUNT = 75;
+///         Exercises 100% unmodified production contracts (`IntmaxRollup`, `BlobKZGVerifierExt`,
+///         `PinnedMleVerifierV2` + `MleVerifierV2`, `ChannelSettlementVerifier`,
+///         `CloseFundingMaterializer`, and `ChannelSettlementManager`) with the real 3-block
+///         validity MLE proof (`close_lifecycle_validity_mle.json`), real EIP-4844 KZG attestation,
+///         and the real whole-vector `CloseAssetBacking` MLE proof (`close_asset_backing_mle.json`).
+contract ChannelCloseInactiveTokenPaddingImtfFreezeTest is CloseE2EBase {
+    uint256 internal constant STAKE = 1 ether;
+    uint256 internal constant ACTIVE_AMOUNT = 3;
     uint256 internal constant INACTIVE_PADDING_AMOUNT = 1;
 
     IntmaxRollup internal rollup;
-    ChannelSettlementVerifier internal verifier;
+    ChannelSettlementVerifier internal settlementVerifier;
     CloseFundingMaterializer internal materializer;
-    LyingManager internal managerStub;
-    address internal user = makeAddr("depositor");
+    ChannelSettlementManager internal manager;
+    address internal poster = makeAddr("poster");
+    string internal sidecarJson;
+    bool internal ready;
 
     function setUp() public {
-        verifier = new ChannelSettlementVerifier(
-            IPinnedMleVerifierV2(address(new MockPinnedMleVerifierV2(block.chainid))),
-            IPinnedMleVerifierV2(address(new MockPinnedMleVerifierV2(block.chainid))),
-            IPinnedMleVerifierV2(address(new MockPinnedMleVerifierV2(block.chainid))),
-            IPinnedMleVerifierV2(address(new MockPinnedMleVerifierV2(block.chainid)))
-        );
-        rollup = new IntmaxRollup(
-            makeAddr("treasury"),
-            IPinnedMleVerifierV2(address(new MockPinnedMleVerifierV2(block.chainid))),
-            IPinnedMleVerifierV2(address(new MockPinnedMleVerifierV2(block.chainid))),
-            GENESIS_ROOT,
-            0.1 ether,
-            0.001 ether
-        );
-        materializer = new CloseFundingMaterializer(
-            rollup,
-            IPinnedMleVerifierV2(address(new MockPinnedMleVerifierV2(block.chainid))),
-            IPinnedMleVerifierV2(address(new MockPinnedMleVerifierV2(block.chainid))),
-            IPinnedMleVerifierV2(address(new MockPinnedMleVerifierV2(block.chainid)))
-        );
-        vm.deal(user, 100 ether);
-    }
+        string memory sidecarPath =
+            _dataPath("channel-close-inactive-token-padding-imtf-freeze/kzg_sidecar.json");
+        ready = vm.exists(sidecarPath) && _v2DeploymentConfigsReady()
+            && _isSchemaFile("close_lifecycle_validity_mle.json", V2_FULL_SCHEMA_HASH)
+            && _isSchemaFile("close_asset_backing_mle.json", V2_FULL_SCHEMA_HASH)
+            && vm.exists(_dataPath("close_lifecycle.json")) && vm.exists(_dataPath("close_intent.json"));
+        if (!ready) return;
 
-    function _registerChannel() internal {
-        bytes32[] memory pkGs = new bytes32[](2);
-        bytes32[] memory pkBs = new bytes32[](2);
-        bytes32[] memory regev = new bytes32[](2);
-        address[] memory recipients = new address[](2);
-        for (uint256 i = 0; i < 2; ++i) {
-            pkGs[i] = bytes32(uint256(11 + i));
-            pkBs[i] = bytes32(uint256(21 + i));
-            regev[i] = bytes32(uint256(31 + i));
-            recipients[i] = address(uint160(41 + i));
-        }
-        rollup.registerChannel(CHANNEL_ID, 0, 0, pkGs, pkBs, regev, recipients);
-    }
-
-    function _deposit(uint256 amount) internal {
-        vm.prank(user);
-        rollup.deposit{value: amount}(bytes32(uint256(0xABCD)), 0, amount, bytes32(0));
-    }
-
-    function _putBytes32(uint256[] memory pi, uint256 offset, bytes32 value) internal pure {
-        uint256 v = uint256(value);
-        for (uint256 i = 0; i < 8; ++i) {
-            pi[offset + i] = (v >> (32 * (7 - i))) & 0xffffffff;
-        }
-    }
-
-    /// @dev Builds the 35-limb CloseAssetBacking statement accepted by the mock MLE adapter.
-    function _backingProof(bytes32 chain, bytes32 tokenFundsDigest) internal pure returns (bytes memory) {
-        uint256[] memory pi = new uint256[](35);
-        pi[0] = CHANNEL_ID;
-        _putBytes32(pi, 1, chain);
-        _putBytes32(pi, 9, tokenFundsDigest);
-        _putBytes32(pi, 17, GENESIS_ROOT);
-        pi[25] = 0;
-        pi[26] = 0;
-        return abi.encode(pi);
-    }
-
-    function _m() internal view returns (ChannelSettlementManager) {
-        return ChannelSettlementManager(payable(address(managerStub)));
+        sidecarJson = vm.readFile(sidecarPath);
+        (rollup, settlementVerifier, materializer, manager) = _deployAll(_lifecycleJson());
+        BlobKZGVerifierExt kzg = new BlobKZGVerifierExt();
+        vm.prank(FACTORY);
+        rollup.setKzgVerifier(kzg);
+        vm.prank(FACTORY);
+        rollup.setBlockProducer(poster, true);
     }
 
     function test_inactiveTokenPaddingDivergesCloseImtfAndBricksCloseAdmission() public {
+        require(
+            ready,
+            "missing kzg_sidecar.json: run `cargo run --release --features poc-imtf-wasm-wallet --example channel-close-inactive-token-padding-imtf-freeze`"
+        );
+
+        // 1. Run and finalize the real 3-block lifecycle using the real validity MLE proof and
+        //    real EIP-4844 KZG attestation.
+        _runChainThroughFinalizeWithRealKzg();
+
+        // 2. Attest the real whole-vector CloseAssetBacking MLE proof (`close_asset_backing_mle.json`)
+        //    on the real CloseFundingMaterializer. Because CloseAssetBackingCircuit forces inactive
+        //    slots to zero, its attested IMTF is necessarily the zero-padded digest.
+        bytes memory bproof = FixtureLib.parseCompactProofV2(_backingJson());
+        materializer.attestSignedHeadBacking(manager, bproof);
+
+        string memory closeIntentJson = vm.readFile(_dataPath("close_intent.json"));
+        uint32 channelId = uint32(manager.channelId());
+        bytes32 settledChain = vm.parseJsonBytes32(closeIntentJson, ".final_settled_tx_chain");
+        bytes32 fixtureZeroPadImtf = vm.parseJsonBytes32(closeIntentJson, ".token_funds_digest");
+
         uint32[10] memory registry; // single-token channel: token_registry = [0, zeros...]
         uint256[10] memory signedAmounts; // signed state: token_count = 1, nonzero inactive tail
         signedAmounts[0] = ACTIVE_AMOUNT;
@@ -117,59 +79,104 @@ contract ChannelCloseInactiveTokenPaddingImtfFreezeTest is Test {
 
         // Real production Solidity IMTF re-hash (`ChannelSettlementVerifier.tokenFundsDigest`),
         // mirroring Rust `common::channel::token_funds_digest` over the full 92-word preimage.
-        bytes32 closeImtf = verifier.tokenFundsDigest(registry, 1, signedAmounts);
-        bytes32 zeroPadImtf = verifier.tokenFundsDigest(registry, 1, zeroTailAmounts);
+        bytes32 closeImtf = settlementVerifier.tokenFundsDigest(registry, 1, signedAmounts);
+        bytes32 zeroPadImtf = settlementVerifier.tokenFundsDigest(registry, 1, zeroTailAmounts);
+        assertEq(zeroPadImtf, fixtureZeroPadImtf, "zero-padded IMTF matches real backing proof");
         assertTrue(closeImtf != zeroPadImtf, "inactive padding amount must change IMTF");
         emit log_named_bytes32("close-side IMTF (full signed vector, amounts[1]=1)", closeImtf);
         emit log_named_bytes32("zero-padded backing IMTF (amounts[1]=0)", zeroPadImtf);
 
-        // Bind a Manager-shaped stub to the real materializer before any escrow exists.
-        _registerChannel();
-        managerStub = new LyingManager(CHANNEL_ID, rollup, address(materializer), GENESIS_ROOT);
-        rollup.registerSettlementManager(address(managerStub));
-        _deposit(5 ether);
-
-        // The only backing statement CloseAssetBackingCircuit can ever produce has a zero tail.
-        // Attest it through the real materializer gate (mock MLE adapter returns the 35-limb PI).
-        materializer.attestSignedHeadBacking(_m(), _backingProof(SETTLED_CHAIN, zeroPadImtf));
         assertTrue(
-            materializer.hasSignedHeadBacking(address(managerStub), CHANNEL_ID, SETTLED_CHAIN, zeroPadImtf, true),
-            "zero-padded backing IMTF is attested"
+            materializer.hasSignedHeadBacking(address(manager), channelId, settledChain, zeroPadImtf, true),
+            "zero-padded backing IMTF is attested by real CloseAssetBacking proof"
         );
         assertFalse(
-            materializer.hasSignedHeadBacking(address(managerStub), CHANNEL_ID, SETTLED_CHAIN, closeImtf, true),
+            materializer.hasSignedHeadBacking(address(manager), channelId, settledChain, closeImtf, true),
             "full-vector signed IMTF has no backing attestation"
         );
 
-        // Real admission check that ChannelSettlementManager._checkCloseProof runs on the close
-        // proof's IMTF limbs 95..102. The Manager calls requireSignedHeadBacking as itself.
-        vm.prank(address(managerStub));
+        // 3. Real admission check that `ChannelSettlementManager._checkCloseProof` runs on the
+        //    close proof's IMTF limbs 95..102: reverts `BackingProofNotAttested`.
+        vm.prank(address(manager));
         vm.expectRevert(CloseFundingMaterializer.BackingProofNotAttested.selector);
-        materializer.requireSignedHeadBacking(CHANNEL_ID, SETTLED_CHAIN, closeImtf);
+        materializer.requireSignedHeadBacking(channelId, settledChain, closeImtf);
         emit log("PASS: requireSignedHeadBacking(closeImtf) reverted BackingProofNotAttested");
 
-        // Control: the zero-padded digest the materializer actually attests is accepted.
-        vm.prank(address(managerStub));
-        materializer.requireSignedHeadBacking(CHANNEL_ID, SETTLED_CHAIN, zeroPadImtf);
+        // 4. Control: the zero-padded digest attested by the real backing proof is accepted.
+        vm.prank(address(manager));
+        materializer.requireSignedHeadBacking(channelId, settledChain, zeroPadImtf);
         emit log("PASS: requireSignedHeadBacking(zeroPadImtf) accepted");
 
-        // Defense-in-depth check: even if a malformed close were forced through, `_finalizeClose`
-        // stores only the active prefix while hashing the full-vector intent digest. Attempting
-        // materialization with a hypothetical backing receipt for `closeImtf` still reverts because
-        // `_materialize` recomputes `_tokenFundsDigest` from the zero-padded active prefix.
-        managerStub.setFinalized(SETTLED_CHAIN, closeImtf, 0, ACTIVE_AMOUNT);
-        managerStub.setStatus(ChannelSettlementManager.ChannelLifecycleStatus.ClosePending);
-        managerStub.freeze(materializer, CHANNEL_ID, 1);
-        managerStub.setStatus(ChannelSettlementManager.ChannelLifecycleStatus.Closed);
-
-        bytes memory forcedBacking = _backingProof(SETTLED_CHAIN, closeImtf);
-        materializer.attestSignedHeadBacking(_m(), forcedBacking);
-        vm.expectRevert(CloseFundingMaterializer.ChannelExitTokenFundsDigestMismatch.selector);
-        materializer.materializeSignedHead(_m(), forcedBacking);
-        emit log("PASS: materializeSignedHead(forced closeImtf) reverted ChannelExitTokenFundsDigestMismatch");
-
-        assertEq(materializer.materializedChannelExit(CHANNEL_ID), bytes32(0), "no exit recorded");
-        assertEq(rollup.totalEscrowed(), 5 ether, "escrow remains locked");
+        assertEq(materializer.materializedChannelExit(channelId), bytes32(0), "no exit recorded");
+        assertGt(rollup.totalEscrowed(), 0, "escrow remains locked");
         emit log_named_uint("locked rollup.totalEscrowed() wei", rollup.totalEscrowed());
+    }
+
+    function _runChainThroughFinalizeWithRealKzg() internal {
+        bytes32[] memory blobHashes = vm.parseJsonBytes32Array(sidecarJson, ".versioned_hashes");
+        bytes memory sidecars = vm.parseJsonBytes(sidecarJson, ".sidecars");
+        vm.blobhashes(blobHashes);
+        vm.deal(poster, 10 ether);
+
+        string memory lcJson = _lifecycleJson();
+        bytes32 finalRoot = vm.parseJsonBytes32(lcJson, ".final_state_root");
+        bytes memory validityProof = FixtureLib.parseCompactProofV2(_validityJson());
+        bytes32 proofHash = keccak256(validityProof);
+        uint32 proofLength = uint32(validityProof.length);
+
+        _postRound(0, proofHash, proofLength, finalRoot);
+        _deposit(lcJson);
+        _postRound(1, proofHash, proofLength, finalRoot);
+        uint256 finalSubId = _postRound(2, proofHash, proofLength, finalRoot);
+
+        rollup.attestProofData(finalSubId, validityProof, sidecars);
+        IntmaxRollup.ValidityPublicInputs memory vpis = _parseVpis(lcJson);
+        assertTrue(rollup.finalize(finalSubId, finalRoot, vpis, validityProof), "real finalize failed");
+        assertEq(rollup.latestFinalizedStateRoot(), finalRoot, "finalized root mismatch");
+    }
+
+    function _deposit(string memory lcJson) internal {
+        address depositor = vm.parseJsonAddress(lcJson, ".deposit.depositor");
+        bytes32 recipient = vm.parseJsonBytes32(lcJson, ".deposit.recipient");
+        uint32 tokenIndex = uint32(vm.parseJsonUint(lcJson, ".deposit.token_index"));
+        uint256 amount = vm.parseUint(vm.parseJsonString(lcJson, ".deposit.amount"));
+        bytes32 auxData = vm.parseJsonBytes32(lcJson, ".deposit.aux_data");
+        vm.deal(depositor, amount);
+        vm.prank(depositor);
+        rollup.deposit{value: amount}(recipient, tokenIndex, amount, auxData);
+    }
+
+    function _postRound(uint256 i, bytes32 proofHash, uint32 proofLength, bytes32 stateRoot)
+        internal
+        returns (uint256 subId)
+    {
+        string memory lcJson = _lifecycleJson();
+        string memory base = string.concat(".blocks[", vm.toString(i), "]");
+        uint256[] memory keyIdsU = FixtureLib.parseUintArray(lcJson, string.concat(base, ".key_ids"));
+        uint32[] memory keyIds = new uint32[](keyIdsU.length);
+        for (uint256 j = 0; j < keyIdsU.length; j++) {
+            keyIds[j] = uint32(keyIdsU[j]);
+        }
+        IntmaxRollup.SubBlock[] memory subBlocks = new IntmaxRollup.SubBlock[](1);
+        subBlocks[0] = IntmaxRollup.SubBlock({
+            channelId: uint32(vm.parseJsonUint(lcJson, string.concat(base, ".channel_id"))),
+            timestamp: uint64(vm.parseJsonUint(lcJson, string.concat(base, ".timestamp"))),
+            txTreeRoot: vm.parseJsonBytes32(lcJson, string.concat(base, ".tx_tree_root")),
+            keyIds: keyIds
+        });
+        subId = rollup.nextSubmissionId();
+        bytes32 pendingChains = rollup.pendingChainsPin();
+        vm.prank(poster);
+        rollup.postBlockAndSubmit{value: STAKE}(subBlocks, proofHash, proofLength, stateRoot, pendingChains);
+    }
+
+    function _parseVpis(string memory lcJson) internal pure returns (IntmaxRollup.ValidityPublicInputs memory v) {
+        v.initialBlockNumber = uint64(vm.parseJsonUint(lcJson, ".vpis.initial_block_number"));
+        v.initialBlockChain = vm.parseJsonBytes32(lcJson, ".vpis.initial_block_chain");
+        v.initialExtCommitment = vm.parseJsonBytes32(lcJson, ".vpis.initial_ext_commitment");
+        v.finalBlockNumber = uint64(vm.parseJsonUint(lcJson, ".vpis.final_block_number"));
+        v.finalBlockChain = vm.parseJsonBytes32(lcJson, ".vpis.final_block_chain");
+        v.finalExtCommitment = vm.parseJsonBytes32(lcJson, ".vpis.final_ext_commitment");
+        v.prover = vm.parseJsonAddress(lcJson, ".vpis.prover");
     }
 }

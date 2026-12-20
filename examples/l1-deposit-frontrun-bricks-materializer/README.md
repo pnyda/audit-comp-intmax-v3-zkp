@@ -92,7 +92,7 @@ Any unprivileged Ethereum account—requiring no keys, channel membership, or pr
 
 # Reproduction
 
-The Foundry PoC at `contracts/test/l1-deposit-frontrun-bricks-materializer.t.sol` (symlinked as `examples/l1-deposit-frontrun-bricks-materializer/l1-deposit-frontrun-bricks-materializer.t.sol`) tests the unmodified `IntmaxRollup` and `CloseFundingMaterializer` contracts alongside a minimal `DepositFrontrunMinimalManager` stub (exposing `closeFundingMaterializer()`, `registry()`, and `channelId()`) and `MockPinnedMleVerifierV2` for non-target verifier adapters:
+The zero-mock Foundry PoC at `contracts/test/l1-deposit-frontrun-bricks-materializer.t.sol` (symlinked as `examples/l1-deposit-frontrun-bricks-materializer/l1-deposit-frontrun-bricks-materializer.t.sol`) deploys unmodified `IntmaxRollup`, `BlobKZGVerifierExt`, `CloseFundingMaterializer`, `ChannelSettlementVerifier`, `ChannelSettlementManager`, and real `PinnedMleVerifierV2` adapters:
 
 - `test_baseline_registerSettlementManagerSucceeds` verifies that without the front-run, `registerSettlementManager` sets `rollup.channelExitMaterializer()` to the materializer and binds the manager on channel `1`.
 - `test_attack_oneWeiDepositFrontrunBricksMaterializerInstallation` verifies that a 1-wei `deposit` from an unprivileged `attacker` sets `totalEscrowed()` to `1`, leaves `channelExitMaterializer()` at `address(0)`, and causes `registerSettlementManager` to revert with `InvalidChannelExitManager()`.
@@ -107,9 +107,9 @@ Observed output:
 
 ```text
 Ran 2 tests for test/l1-deposit-frontrun-bricks-materializer.t.sol:L1DepositFrontrunBricksMaterializerTest
-[PASS] test_attack_oneWeiDepositFrontrunBricksMaterializerInstallation() (gas: 254609)
-[PASS] test_baseline_registerSettlementManagerSucceeds() (gas: 114223)
-Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 2.37ms (240.47µs CPU time)
+[PASS] test_attack_oneWeiDepositFrontrunBricksMaterializerInstallation() (gas: 255188)
+[PASS] test_baseline_registerSettlementManagerSucceeds() (gas: 117462)
+Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 92.71ms (238.45µs CPU time)
 ```
 
 # Fix

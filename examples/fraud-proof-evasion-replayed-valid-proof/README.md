@@ -65,32 +65,29 @@ As a secondary impact, if the unprovable sub-block sets a nonzero `keyIds` entry
 
 # Reproduction
 
-The Solidity PoC lives at `contracts/test/fraud-proof-evasion-replayed-valid-proof.t.sol` (symlinked at `examples/fraud-proof-evasion-replayed-valid-proof/fraud-proof-evasion-replayed-valid-proof.t.sol`). It attacks the unmodified `IntmaxRollup` contract directly while using `ReplayedProofFraudSemanticsVerifier` to mirror `PinnedMleVerifierV2.compactFraudVerdictBody` (`contracts/lib/polygon-plonky2/mle/contracts/src/PinnedMleVerifierV2.sol:190-192`): returning `MLE_VALID` (`1`) on matching public inputs, `MLE_PI_MISMATCH` (`4`) on mismatched public inputs, and never `MLE_INVALID` (`0`).
+The zero-mock PoC consists of a Rust KZG sidecar generator at `examples/fraud-proof-evasion-replayed-valid-proof/main.rs` and a Foundry test at `contracts/test/fraud-proof-evasion-replayed-valid-proof.t.sol` (symlinked at `examples/fraud-proof-evasion-replayed-valid-proof/fraud-proof-evasion-replayed-valid-proof.t.sol`). It runs against unmodified `IntmaxRollup`, real `PinnedMleVerifierV2` + `MleVerifierV2`, and real `BlobKZGVerifierExt` (real EIP-4844 `0x0a` point-evaluation precompile), replaying the real compact validity proof from `contracts/test/data/lifecycle_validity_mle.json`.
 
-From `contracts/`, run:
+First generate the real EIP-4844 KZG sidecar from the repository root, then run the Foundry test from `contracts/`:
 
 ```bash
-forge test --offline --match-path test/fraud-proof-evasion-replayed-valid-proof.t.sol -vv
+cargo run --release --example fraud-proof-evasion-replayed-valid-proof
+cd contracts && forge test --offline --match-path test/fraud-proof-evasion-replayed-valid-proof.t.sol -vv
 ```
 
 Observed output:
 
 ```text
 Ran 1 test for test/fraud-proof-evasion-replayed-valid-proof.t.sol:FraudProofEvasionReplayedValidProofTest
-[PASS] test_maliciousProducerEvadesFraudProofByReplayingPriorValidProof() (gas: 595598)
-Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 1.46ms (501.23µs CPU time)
-
-Ran 1 test suite in 2.23ms (1.46ms CPU time): 1 tests passed, 0 failed, 0 skipped (1 total tests)
+[PASS] test_maliciousProducerEvadesFraudProofByReplayingPriorValidProof() (gas: 55806630)
+Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 2.32s (2.30s CPU time)
 ```
 
 The test verifies that:
 
-1. Submission `0` finalizes cleanly with `validProof0`.
-2. `maliciousProducer` posts submission `1` with an unprovable signed sub-block (`keyIds = [1]`, forged `txTreeRoot`) and replays `validProof0`.
-3. `finalize(1, ...)` returns `false`.
-4. `fraudProof(1, ...)` returns `false` before timeout, leaving `nextSubmissionId == 2` and zero credits in `pendingWithdrawals` for both `challenger` and `fraudTreasury`.
-5. After advancing `FINALIZE_DEADLINE_BLOCKS + 1` (3,601) blocks, proof-free timeout removal deletes submission `1` and resets `nextSubmissionId` to `1`.
-6. `bonds[maliciousProducer]` retains the full `BASE_STAKE + POST_STAKE` with `posted == 0`, and `maliciousProducer` withdraws 100% of it via `withdrawBond`.
+1. The honest producer completes and finalizes the real 3-block lifecycle (`lifecycle.json`) with real KZG attestation and `lifecycle_validity_mle.json`.
+2. `maliciousProducer` posts an unprovable signed sub-block (block `4`, `keyIds = [1]`, forged `txTreeRoot`), replays the prior valid proof in the blob, and passes real KZG `attestProofData`.
+3. `finalize` returns `false`, and `fraudProof` returns `false` before timeout because real `PinnedMleVerifierV2.fraudVerdictCompact` returns `ENCODED_PI_MISMATCH` (`4`), leaving zero credits in `pendingWithdrawals` for both `challenger` and `fraudTreasury`.
+4. After advancing `FINALIZE_DEADLINE_BLOCKS + 1` (3,601) blocks, proof-free timeout removal deletes the malicious submission and `maliciousProducer` withdraws 100% of `BASE_STAKE + POST_STAKE` via `withdrawBond`.
 
 # Fix
 

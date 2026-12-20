@@ -63,7 +63,8 @@ This vulnerability is exploitable whenever a partial withdrawal on a channel has
 - **Run the Solidity PoC from `contracts/`:**
 
 ```bash
-forge test --match-path test/pw-finalize-permissionless-frontrun-wedges-channel-burns.t.sol -vv
+cargo run --release --example pw-finalize-permissionless-frontrun-wedges-channel-burns
+cd contracts && forge test --match-path test/pw-finalize-permissionless-frontrun-wedges-channel-burns.t.sol -vv
 ```
 
 - **Off-chain Rust evidence:** Running the crate's existing unit test exercises `partial_withdrawal_payout_resume_is_proof_only` (`src/partial_withdrawal_payout.rs:1381-1404`), which directly asserts that `partial_withdrawal_resume_action(&fresh, state(true))` returns `Err(PartialWithdrawalPayoutError::Conflict(_))` (Vector B):

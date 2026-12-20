@@ -60,18 +60,19 @@ Preconditions: no cryptographic break or privileged operator key is needed. The 
 
 The reproduction pairs a Foundry test attacking the unmodified `IntmaxRollup` and `CloseFundingMaterializer` contracts with a Node.js script executing the unmodified `node/` routing and classifier modules.
 
-1. Run the Solidity PoC (`contracts/test/fraudconfirmed-timeout-conflated-forces-channel-freeze.t.sol`, symlinked at `examples/fraudconfirmed-timeout-conflated-forces-channel-freeze/fraudconfirmed-timeout-conflated-forces-channel-freeze.t.sol`):
+1. Generate the real EIP-4844 KZG sidecars (`examples/fraudconfirmed-timeout-conflated-forces-channel-freeze/main.rs`) and run the zero-mock Solidity PoC (`contracts/test/fraudconfirmed-timeout-conflated-forces-channel-freeze.t.sol`, symlinked at `examples/fraudconfirmed-timeout-conflated-forces-channel-freeze/fraudconfirmed-timeout-conflated-forces-channel-freeze.t.sol`):
 
    ```bash
+   cargo run --release --example fraudconfirmed-timeout-conflated-forces-channel-freeze
    cd contracts
    forge test --match-path test/fraudconfirmed-timeout-conflated-forces-channel-freeze.t.sol -vv
    ```
 
-   All 4 tests pass (`Suite result: ok. 4 passed; 0 failed; 0 skipped`):
+   All 4 tests pass (`Suite result: ok. 4 passed; 0 failed; 0 skipped`) against unmodified `IntmaxRollup`, `CloseFundingMaterializer`, `ChannelSettlementManager`, `PinnedMleVerifierV2`, and `BlobKZGVerifierExt`:
    - `test_timeoutDeadlineRollbackJournalAndFraudConfirmedEvent`: verifies the submission survives at `+3600`, is truncated with later submissions at `+3601` via empty-proof `fraudProof`, restores `CloseFundingMaterializer.lastPostedBlock` (`7 -> 1`, `9 -> 0`), pays/forfeits `0`, and still emits `FraudConfirmed(1, reporter)` with 3 topics and empty `data`.
-   - `test_provenFraudAndTimeoutEmitIndistinguishableEventShape`: verifies that proven fraud (using `FraudTimeoutRejectingVerifier`, forfeiting 90/10) and proof-free timeout removal (forfeiting `0`) emit identical `topic0`, `topic1`, `topic2`, and empty `data`.
+   - `test_provenFraudAndTimeoutEmitIndistinguishableEventShape`: verifies that proven fraud (attested malformed compact proof convicted by real `PinnedMleVerifierV2.fraudVerdictCompact`, forfeiting 90/10) and proof-free timeout removal (forfeiting `0`) emit identical `topic0`, `topic1`, `topic2`, and empty `data`.
    - `test_unsignedBatchTimesOutForfeitsNothingAndProducerRecoversFullBond`: posts an unsigned batch (`keyIds = [0]`) with unattested proof bytes (`0xdeadbeef`), verifies `fraudProof` returns `false` before the deadline, removes it at `+3601` with empty `proofBytes` emitting `FraudConfirmed`, and withdraws 100% of the `0.101 ETH` bond via `withdrawBond`.
-   - `test_finalizedGuardBlocksAtOrBelowFinalized`: verifies empty-proof timeout removal reverts on finalized/prior submissions (`SubmissionBeforeFinalizedBlock`, `SubmissionAlreadyFinalized`) and that removing a later submission stops at `latestFinalizedBlockNumber`.
+   - `test_finalizedGuardBlocksAtOrBelowFinalized`: finalizes the real 3-block validity MLE lifecycle (`F = 3`), verifies empty-proof timeout removal reverts on finalized/prior submissions (`SubmissionBeforeFinalizedBlock`, `SubmissionAlreadyFinalized`), and verifies that removing a later submission stops at `latestFinalizedBlockNumber`.
 
 2. Run the Node.js PoC (`examples/fraudconfirmed-timeout-conflated-forces-channel-freeze/main.js`) from the repository root:
 

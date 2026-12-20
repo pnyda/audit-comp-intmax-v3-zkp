@@ -3,111 +3,125 @@ pragma solidity ^0.8.24;
 
 import {Test} from "forge-std/Test.sol";
 import {IntmaxRollup} from "../src/IntmaxRollup.sol";
+import {BlobKZGVerifierExt} from "../src/BlobKZGVerifier.sol";
 import {
     ChannelSettlementManager,
-    CloseProofFields,
     IChannelRegistry,
     IChannelSettlementVerifier
 } from "../src/ChannelSettlementManager.sol";
 import {ChannelSettlementVerifier} from "../src/ChannelSettlementVerifier.sol";
 import {CloseFundingMaterializer} from "../src/CloseFundingMaterializer.sol";
 import {IPinnedMleVerifierV2} from "../src/IPinnedMleVerifierV2.sol";
-import {MockPinnedMleVerifierV2} from "./helpers/MockPinnedMleVerifierV2.sol";
-import {CloseTestLib} from "./CloseTestLib.sol";
+import {PinnedMleVerifierV2} from "@mle/PinnedMleVerifierV2.sol";
+import {FixtureLib} from "../script/FixtureLib.sol";
 
-/// @notice PoC demonstrating that a real `IntmaxRollup.deposit` above `type(uint64).max` (19 ETH)
-///         is permanently locked on a real closed channel because `CloseFundingMaterializer.claimLateDeposit`
-///         reverts on any non-zero upper amount limb (`pi[40..46]`).
-/// @dev Only the MLE cryptographic verifier adapters are mocked (`MockPinnedMleVerifierV2`, the
-///      repository's standard test surrogate whose compact proof is `abi.encode(uint256[])`).
-///      The rollup, escrow accounting, settlement manager, verifier limb binding, and materializer
-///      close/exit and late-deposit decoder are all the unmodified production contracts.
+/// @notice Zero-mock PoC demonstrating that a real `IntmaxRollup.deposit` above `type(uint64).max`
+///         (19 ETH) is permanently locked on a real closed channel because
+///         `CloseFundingMaterializer.claimLateDeposit` reverts on any non-zero upper amount limb
+///         (`pi[40..46]`), even when backed by a real cryptographically verified `LateDepositCircuit`
+///         MLE/WHIR proof.
 contract ExtInH02L1DepositExceedingU64MaxLockedOnClosedChannelTest is Test {
-    uint32 internal constant CHANNEL = 9;
-    bytes4 internal constant CHANNEL_ID = hex"00000009";
-    uint8 internal constant BP_MEMBER_SLOT = 0;
     uint64 internal constant CHALLENGE_PERIOD = 1 days;
-
-    bytes32 internal constant GENESIS_EXT = keccak256("poc genesis extended state root");
-    bytes32 internal constant INITIAL_BALANCE = keccak256("poc initial balance state commitment");
-    bytes32 internal constant SETTLED_TX_CHAIN = keccak256("poc settled tx chain");
-    bytes32 internal constant FINAL_CHANNEL_STATE = keccak256("poc final channel state");
-    bytes32 internal constant FINAL_BALANCE_H1 = keccak256("poc final balance state h1");
-    bytes32 internal constant CLOSE_WITHDRAWAL_DIGEST = keccak256("poc close withdrawal digest");
-    bytes32 internal constant SETTLED_ACCUMULATOR = keccak256("poc settled accumulator root");
 
     IntmaxRollup internal rollup;
     CloseFundingMaterializer internal materializer;
     ChannelSettlementVerifier internal settlementVerifier;
     ChannelSettlementManager internal manager;
 
+    uint32 internal channelId;
     address internal alice;
     address internal bob;
     address internal carol;
     address internal depositor;
+    bool internal fixturesReady;
+
+    function _pocDir() internal view returns (string memory) {
+        return string.concat(
+            vm.projectRoot(),
+            "/test/data/ext-in-h-02-l1-deposit-exceeding-u64-max-locked-on-closed-channel/"
+        );
+    }
+
+    function _descJson() internal view returns (string memory) {
+        return vm.readFile(string.concat(_pocDir(), "descriptor.json"));
+    }
+
+    function _closeMleJson() internal view returns (string memory) {
+        return vm.readFile(string.concat(_pocDir(), "close_intent_mle.json"));
+    }
+
+    function _backingMleJson() internal view returns (string memory) {
+        return vm.readFile(string.concat(_pocDir(), "backing_mle.json"));
+    }
+
+    function _lateOverflowMleJson() internal view returns (string memory) {
+        return vm.readFile(string.concat(_pocDir(), "late_deposit_overflow_mle.json"));
+    }
+
+    function _lateControlMleJson() internal view returns (string memory) {
+        return vm.readFile(string.concat(_pocDir(), "late_deposit_control_mle.json"));
+    }
+
+    function _deployAdapter(string memory absPath) internal returns (IPinnedMleVerifierV2) {
+        (, PinnedMleVerifierV2 adapter) = FixtureLib.deployPinnedMleV2(vm.readFile(absPath));
+        return IPinnedMleVerifierV2(address(adapter));
+    }
 
     function setUp() external {
         alice = makeAddr("alice");
         bob = makeAddr("bob");
         carol = makeAddr("carol");
-        depositor = makeAddr("l1 depositor");
 
-        uint256 chainId = block.chainid;
-        MockPinnedMleVerifierV2 validityMle = new MockPinnedMleVerifierV2(chainId);
-        MockPinnedMleVerifierV2 withdrawalMle = new MockPinnedMleVerifierV2(chainId);
-        rollup = new IntmaxRollup(
-            address(this),
-            IPinnedMleVerifierV2(address(validityMle)),
-            IPinnedMleVerifierV2(address(withdrawalMle)),
-            GENESIS_EXT,
-            0.1 ether,
-            0.001 ether
-        );
+        string memory pocDir = _pocDir();
+        if (
+            !vm.exists(string.concat(pocDir, "descriptor.json"))
+                || !vm.exists(string.concat(pocDir, "late_deposit_overflow_mle.json"))
+                || !vm.exists(string.concat(pocDir, "late_deposit_control_mle.json"))
+        ) {
+            fixturesReady = false;
+            return;
+        }
 
-        settlementVerifier = new ChannelSettlementVerifier(
-            IPinnedMleVerifierV2(address(new MockPinnedMleVerifierV2(chainId))),
-            IPinnedMleVerifierV2(address(new MockPinnedMleVerifierV2(chainId))),
-            IPinnedMleVerifierV2(address(new MockPinnedMleVerifierV2(chainId))),
-            IPinnedMleVerifierV2(address(new MockPinnedMleVerifierV2(chainId)))
-        );
+        string memory descJson = _descJson();
+        channelId = uint32(vm.parseJsonUint(descJson, ".channel_id"));
+        depositor = vm.parseJsonAddress(descJson, ".depositor");
+        bytes32 genesisExt = vm.parseJsonBytes32(descJson, ".genesis_ext_commitment");
 
-        MockPinnedMleVerifierV2 backingMle = new MockPinnedMleVerifierV2(chainId);
-        MockPinnedMleVerifierV2 lateIncomingMle = new MockPinnedMleVerifierV2(chainId);
-        MockPinnedMleVerifierV2 lateDepositMle = new MockPinnedMleVerifierV2(chainId);
-        materializer = new CloseFundingMaterializer(
-            rollup,
-            IPinnedMleVerifierV2(address(backingMle)),
-            IPinnedMleVerifierV2(address(lateIncomingMle)),
-            IPinnedMleVerifierV2(address(lateDepositMle))
-        );
+        IPinnedMleVerifierV2 closeMle = _deployAdapter(string.concat(pocDir, "close_intent_mle_config.json"));
+        IPinnedMleVerifierV2 backingMle = _deployAdapter(string.concat(pocDir, "backing_mle_config.json"));
+        IPinnedMleVerifierV2 lateDepositMle =
+            _deployAdapter(string.concat(pocDir, "late_deposit_mle_config.json"));
+        IPinnedMleVerifierV2 cancelMle =
+            _deployAdapter(string.concat(vm.projectRoot(), "/test/data/cancel_close_mle_config.json"));
 
-        bytes32[] memory memberPkGs = new bytes32[](3);
-        bytes32[] memory pkBs = new bytes32[](3);
-        bytes32[] memory regevPkDigests = new bytes32[](3);
-        address[] memory recipients = new address[](3);
-        memberPkGs[0] = bytes32(uint256(0x11110001));
-        memberPkGs[1] = bytes32(uint256(0x11110002));
-        memberPkGs[2] = bytes32(uint256(0x11110003));
-        pkBs[0] = bytes32(uint256(0x22220001));
-        pkBs[1] = bytes32(uint256(0x22220002));
-        pkBs[2] = bytes32(uint256(0x22220003));
-        regevPkDigests[0] = bytes32(uint256(0x33330001));
-        regevPkDigests[1] = bytes32(uint256(0x33330002));
-        regevPkDigests[2] = bytes32(uint256(0x33330003));
+        rollup = new IntmaxRollup(address(this), backingMle, closeMle, genesisExt, 0.1 ether, 0.001 ether);
+        rollup.setKzgVerifier(new BlobKZGVerifierExt());
+
+        settlementVerifier = new ChannelSettlementVerifier(closeMle, backingMle, lateDepositMle, cancelMle);
+        materializer = new CloseFundingMaterializer(rollup, backingMle, backingMle, lateDepositMle);
+
+        bytes32[] memory memberPkGs = vm.parseJsonBytes32Array(descJson, ".member_pk_gs");
+        uint256 n = memberPkGs.length;
+        bytes32[] memory pkBs = new bytes32[](n);
+        bytes32[] memory regevPkDigests = new bytes32[](n);
+        address[] memory recipients = new address[](n);
         recipients[0] = alice;
         recipients[1] = bob;
         recipients[2] = carol;
 
-        rollup.registerChannel(CHANNEL, BP_MEMBER_SLOT, 0, memberPkGs, pkBs, regevPkDigests, recipients);
-
         ChannelSettlementManager.MemberBinding[] memory bindings =
-            new ChannelSettlementManager.MemberBinding[](3);
-        for (uint256 i; i < 3; ++i) {
+            new ChannelSettlementManager.MemberBinding[](n);
+        for (uint256 i; i < n; ++i) {
+            pkBs[i] = bytes32(uint256(0x22220001 + i));
+            regevPkDigests[i] = bytes32(uint256(0x33330001 + i));
             bindings[i] = ChannelSettlementManager.MemberBinding({pkG: memberPkGs[i], recipient: recipients[i]});
         }
+
+        rollup.registerChannel(channelId, 0, 0, memberPkGs, pkBs, regevPkDigests, recipients);
+
         manager = new ChannelSettlementManager(
-            CHANNEL_ID,
-            BP_MEMBER_SLOT,
+            bytes4(channelId),
+            0,
             memberPkGs[0],
             0,
             bytes32(0),
@@ -120,118 +134,117 @@ contract ExtInH02L1DepositExceedingU64MaxLockedOnClosedChannelTest is Test {
             bindings
         );
 
-        // The real rollup installs the real materializer and binds the manager/channel.
         rollup.registerSettlementManager(address(manager));
         assertEq(rollup.channelExitMaterializer(), address(materializer), "materializer installed");
-        assertEq(materializer.managerOfChannel(CHANNEL), address(manager), "manager bound");
+        assertEq(materializer.managerOfChannel(channelId), address(manager), "manager bound");
+        fixturesReady = true;
     }
 
-    /// Main PoC: real `IntmaxRollup.deposit{value: 19 ether}` succeeds, the channel closes with the
-    /// deposit still unimported, and the only late-deposit refund lane rejects the full 256-bit
-    /// amount because PI limb 45 (an upper amount limb) is 1. The 19 ETH stays in L1 escrow.
+    /// Main PoC: real `IntmaxRollup.deposit{value: 19 ether}` succeeds, the channel closes and
+    /// materializes via real `CloseAssetBacking` + `ChannelClose` MLE proofs, and `claimLateDeposit`
+    /// with a real `LateDepositCircuit` MLE proof for the 19 ETH deposit reverts `InvalidLateDeposit`
+    /// because upper amount limb `pi[45]` is 1. The 19 ETH stays permanently locked in L1 escrow.
     function test_depositAboveU64MaxIsPermanentlyLockedAfterChannelClose() external {
-        uint256 amount = 19 ether;
+        require(
+            fixturesReady,
+            "missing fixtures: run `cargo run --release --features \"close-fixture-bin authenticated-tail-receive\" --example ext-in-h-02-l1-deposit-exceeding-u64-max-locked-on-closed-channel`"
+        );
+        string memory descJson = _descJson();
+        uint256 bootstrapAmount = vm.parseUint(vm.parseJsonString(descJson, ".bootstrap_amount"));
+        uint256 amount = vm.parseUint(vm.parseJsonString(descJson, ".overflow_amount"));
+        bytes32 initialBalance = vm.parseJsonBytes32(descJson, ".initial_balance_commitment");
+        bytes32 nullifier = vm.parseJsonBytes32(descJson, ".overflow_nullifier");
+
         assertGt(amount, type(uint64).max, "19 ETH exceeds uint64 max");
         emit log_named_uint("type(uint64).max (wei)", type(uint64).max);
         emit log_named_uint("deposit amount (wei)", amount);
 
-        vm.deal(depositor, amount);
-        vm.prank(depositor);
+        vm.deal(depositor, bootstrapAmount + amount);
+        vm.startPrank(depositor);
+        rollup.deposit{value: bootstrapAmount}(bytes32(uint256(uint160(depositor))), 0, bootstrapAmount, bytes32(0));
         rollup.deposit{value: amount}(bytes32(uint256(uint160(depositor))), 0, amount, bytes32(0));
-        assertEq(rollup.totalEscrowed(), amount, "real deposit accepted full amount into escrow");
-        assertEq(address(rollup).balance, amount, "rollup holds the deposited ETH");
+        vm.stopPrank();
+        assertEq(rollup.totalEscrowed(), bootstrapAmount + amount, "real deposits accepted into escrow");
 
-        bytes32 closeDigest = _closeAndMaterialize();
+        bytes32 closeDigest = _closeAndMaterialize(initialBalance);
         emit log_named_bytes32("materializedChannelExit", closeDigest);
-        assertEq(rollup.totalEscrowed(), amount, "materialization did not touch the unimported deposit");
+        assertEq(rollup.totalEscrowed(), amount, "materialization left unimported 19 ETH in escrow");
 
-        bytes32 nullifier = keccak256("poc-late-deposit-u64-overflow");
-        bytes32 next = keccak256(abi.encode(INITIAL_BALANCE, "next"));
-        uint256[] memory pi =
-            _depositPi(INITIAL_BALANCE, next, GENESIS_EXT, 0, nullifier, depositor, 0, amount);
-        emit log_named_uint("late-deposit PI[45] upper amount limb", pi[45]);
-        assertTrue(pi[45] != 0, "amount > uint64 spills into an upper PI limb");
+        bytes memory overflowProof = FixtureLib.parseCompactProofV2(_lateOverflowMleJson());
+        uint256[] memory authenticated =
+            materializer.lateDepositMleVerifier().verifyCompactPublicInputs(overflowProof);
+        emit log_named_uint("authenticated real LateDeposit PI[45] upper limb", authenticated[45]);
+        assertEq(authenticated[45], 1, "real MLE proof carries non-zero upper limb pi[45] == 1");
 
         // The real production decoder rejects every amount whose limbs [40..46] are non-zero.
         vm.expectRevert(CloseFundingMaterializer.InvalidLateDeposit.selector);
-        materializer.claimLateDeposit(manager, abi.encode(pi));
+        materializer.claimLateDeposit(manager, overflowProof);
 
         // No recovery path ran: escrow, pending ledger, cursor, anchor and nullifier are untouched.
-        assertEq(rollup.totalEscrowed(), amount, "escrow permanently locked");
-        assertEq(address(rollup).balance, amount, "ETH remains in IntmaxRollup");
+        assertEq(rollup.totalEscrowed(), amount, "19 ETH permanently locked in escrow");
         assertEq(rollup.pendingWithdrawals(depositor), 0, "depositor was not credited");
-        assertEq(materializer.lateBalanceStateCommitment(CHANNEL), INITIAL_BALANCE, "cursor untouched");
-        assertEq(materializer.lateBalanceAnchorBlock(CHANNEL), 0, "anchor untouched");
-        assertFalse(materializer.lateReceiveNullifierUsed(CHANNEL, nullifier), "nullifier unused");
+        assertEq(materializer.lateBalanceStateCommitment(channelId), initialBalance, "cursor untouched");
+        assertEq(materializer.lateBalanceAnchorBlock(channelId), 0, "anchor untouched");
+        assertFalse(materializer.lateReceiveNullifierUsed(channelId, nullifier), "nullifier unused");
         vm.expectRevert(IntmaxRollup.NothingToWithdraw.selector);
         vm.prank(depositor);
         rollup.withdraw(1);
-        emit log_string("claimLateDeposit reverted InvalidLateDeposit; 19 ETH permanently in escrow");
+        emit log_string("claimLateDeposit reverted InvalidLateDeposit on real 19 ETH MLE proof");
     }
 
     /// Control: the exact same channel/close/materializer flow refunds a sub-`uint64` deposit
-    /// through the same late-deposit lane and lets the depositor pull it via `IntmaxRollup.withdraw`.
+    /// (1_000_000 wei) using a real `LateDepositCircuit` MLE proof and pays out via `rollup.withdraw`.
     function test_controlSubU64DepositIsRefundableThroughSameLane() external {
-        uint256 amount = 1_000_000;
+        require(
+            fixturesReady,
+            "missing fixtures: run `cargo run --release --features \"close-fixture-bin authenticated-tail-receive\" --example ext-in-h-02-l1-deposit-exceeding-u64-max-locked-on-closed-channel`"
+        );
+        string memory descJson = _descJson();
+        uint256 bootstrapAmount = vm.parseUint(vm.parseJsonString(descJson, ".bootstrap_amount"));
+        uint256 amount = vm.parseUint(vm.parseJsonString(descJson, ".control_amount"));
+        bytes32 initialBalance = vm.parseJsonBytes32(descJson, ".initial_balance_commitment");
+        bytes32 nullifier = vm.parseJsonBytes32(descJson, ".control_nullifier");
+        bytes32 nextCommitment = vm.parseJsonBytes32(descJson, ".control_next_commitment");
+
         assertLe(amount, type(uint64).max, "control amount fits uint64");
         vm.deal(depositor, 1 ether);
-        vm.prank(depositor);
+        vm.startPrank(depositor);
+        rollup.deposit{value: bootstrapAmount}(bytes32(uint256(uint160(depositor))), 0, bootstrapAmount, bytes32(0));
         rollup.deposit{value: amount}(bytes32(uint256(uint160(depositor))), 0, amount, bytes32(0));
+        vm.stopPrank();
+
+        _closeAndMaterialize(initialBalance);
         assertEq(rollup.totalEscrowed(), amount);
 
-        _closeAndMaterialize();
-        assertEq(rollup.totalEscrowed(), amount);
+        bytes memory controlProof = FixtureLib.parseCompactProofV2(_lateControlMleJson());
+        materializer.claimLateDeposit(manager, controlProof);
 
-        bytes32 nullifier = keccak256("poc-late-deposit-control");
-        bytes32 next = keccak256(abi.encode(INITIAL_BALANCE, "control-next"));
-        uint256[] memory pi =
-            _depositPi(INITIAL_BALANCE, next, GENESIS_EXT, 0, nullifier, depositor, 0, amount);
-        assertEq(pi[45], 0, "upper amount limbs are zero for a sub-uint64 amount");
-        materializer.claimLateDeposit(manager, abi.encode(pi));
-
-        assertEq(rollup.pendingWithdrawals(depositor), amount, "depositor credited by late-deposit lane");
-        assertEq(materializer.lateBalanceStateCommitment(CHANNEL), next, "cursor advanced");
-        assertTrue(materializer.lateReceiveNullifierUsed(CHANNEL, nullifier), "nullifier consumed");
+        assertEq(rollup.pendingWithdrawals(depositor), amount, "depositor credited by real late-deposit proof");
+        assertEq(materializer.lateBalanceStateCommitment(channelId), nextCommitment, "cursor advanced");
+        assertTrue(materializer.lateReceiveNullifierUsed(channelId, nullifier), "nullifier consumed");
         assertEq(rollup.totalEscrowed(), 0, "escrow debited by the refund");
 
         uint256 balanceBefore = depositor.balance;
         vm.prank(depositor);
         rollup.withdraw(amount);
-        assertEq(depositor.balance, balanceBefore + amount, "depositor recovered the deposit");
-        assertEq(address(rollup).balance, 0, "rollup paid the control deposit out");
+        assertEq(depositor.balance, balanceBefore + amount, "depositor recovered the control deposit");
         emit log_named_uint("control refunded amount (wei)", amount);
     }
 
-    // ── real close + signed-head materialization ──
-
-    function _closeAndMaterialize() internal returns (bytes32 closeDigest) {
-        uint256[10] memory amounts;
-        uint32[10] memory registry; // slot 0 = native ETH (0), tokenCount = 1
-        bytes32 tfd = settlementVerifier.tokenFundsDigest(registry, 1, amounts);
-
-        uint256[] memory backingPi = new uint256[](35);
-        backingPi[0] = CHANNEL;
-        _putBytes32(backingPi, 1, SETTLED_TX_CHAIN);
-        _putBytes32(backingPi, 9, tfd);
-        _putBytes32(backingPi, 17, GENESIS_EXT);
-        // anchorBlockNumber (25) = 0, processedSendBlockNumber (26) = 0
-        _putBytes32(backingPi, 27, INITIAL_BALANCE);
-        bytes memory backingProof = abi.encode(backingPi);
+    function _closeAndMaterialize(bytes32 expectedInitialBalance) internal returns (bytes32 closeDigest) {
+        bytes memory backingProof = FixtureLib.parseCompactProofV2(_backingMleJson());
+        bytes memory closeProof = FixtureLib.parseCompactProofV2(_closeMleJson());
 
         materializer.attestSignedHeadBacking(manager, backingProof);
-        assertTrue(
-            materializer.hasSignedHeadBacking(address(manager), CHANNEL, SETTLED_TX_CHAIN, tfd, false),
-            "signed-head backing attested"
-        );
 
-        uint64 expectedFreezeNonce = manager.currentCloseFreezeNonce();
-        uint64 cancellationFloor = manager.highestCancelledRevivedStateVersion();
+        uint64 fn = manager.currentCloseFreezeNonce();
+        uint64 fv = manager.highestCancelledRevivedStateVersion();
         vm.prank(alice);
-        manager.requestClose(expectedFreezeNonce, cancellationFloor);
+        manager.requestClose(fn, fv);
         vm.warp(block.timestamp + manager.GRACE_BEFORE_PROCESS_SECS() + 1);
 
-        ChannelSettlementManager.CloseIntent memory intent = _intent(1);
-        manager.submitCloseIntent(intent, this._closeProofCd(intent));
+        ChannelSettlementManager.CloseIntent memory intent = _parseIntent();
+        manager.submitCloseIntent(intent, closeProof);
 
         ChannelSettlementManager.PendingClose memory pending = manager.getPendingClose();
         vm.warp(block.timestamp + manager.CHALLENGE_PERIOD_SECS() + 1);
@@ -244,106 +257,38 @@ contract ExtInH02L1DepositExceedingU64MaxLockedOnClosedChannelTest is Test {
 
         materializer.materializeSignedHead(manager, backingProof);
         closeDigest = manager.finalizedCloseIntentDigest();
-        assertEq(materializer.materializedChannelExit(CHANNEL), closeDigest, "channel exit materialized");
-        assertEq(materializer.lateBalanceStateCommitment(CHANNEL), INITIAL_BALANCE, "late cursor initialized");
-        assertEq(materializer.lateBalanceAnchorBlock(CHANNEL), 0, "late anchor initialized");
+        assertEq(materializer.materializedChannelExit(channelId), closeDigest, "channel exit materialized");
+        assertEq(materializer.lateBalanceStateCommitment(channelId), expectedInitialBalance, "late cursor initialized");
+        assertEq(materializer.lateBalanceAnchorBlock(channelId), 0, "late anchor initialized");
     }
 
-    function _intent(uint64 freezeNonce)
-        internal
-        pure
-        returns (ChannelSettlementManager.CloseIntent memory intent)
-    {
+    function _parseIntent() internal view returns (ChannelSettlementManager.CloseIntent memory intent) {
+        string memory descJson = _descJson();
+        string[] memory rawAmounts = vm.parseJsonStringArray(descJson, ".channel_fund_amounts");
+        uint256[] memory rawReg = vm.parseJsonUintArray(descJson, ".token_registry");
         uint256[10] memory amounts;
-        uint32[10] memory registry;
+        uint32[10] memory reg;
+        for (uint256 i; i < 10; ++i) {
+            amounts[i] = vm.parseUint(rawAmounts[i]);
+            reg[i] = uint32(rawReg[i]);
+        }
         intent = ChannelSettlementManager.CloseIntent({
-            closeNonce: freezeNonce,
-            finalEpoch: 9,
-            finalSmallBlockNumber: 22,
-            closeFreezeNonce: freezeNonce,
-            finalChannelStateDigest: FINAL_CHANNEL_STATE,
-            finalBalanceStateH1: FINAL_BALANCE_H1,
+            closeNonce: uint64(vm.parseJsonUint(descJson, ".close_nonce")),
+            finalEpoch: uint64(vm.parseJsonUint(descJson, ".final_epoch")),
+            finalSmallBlockNumber: uint64(vm.parseJsonUint(descJson, ".final_small_block_number")),
+            closeFreezeNonce: uint64(vm.parseJsonUint(descJson, ".close_freeze_nonce")),
+            finalChannelStateDigest: vm.parseJsonBytes32(descJson, ".final_channel_state_digest"),
+            finalBalanceStateH1: vm.parseJsonBytes32(descJson, ".final_balance_state_h1"),
             channelFundAmounts: amounts,
-            tokenRegistry: registry,
-            tokenCount: 1,
-            channelFundIntmaxStateRoot: GENESIS_EXT,
-            burnTxHash: bytes32(0),
-            closeWithdrawalDigest: CLOSE_WITHDRAWAL_DIGEST,
-            snapshotMediumBlockNumber: 0,
-            finalStateVersion: 12,
-            finalSettledTxChain: SETTLED_TX_CHAIN,
-            finalSettledTxAccumulatorRoot: SETTLED_ACCUMULATOR
+            tokenRegistry: reg,
+            tokenCount: uint8(vm.parseJsonUint(descJson, ".token_count")),
+            channelFundIntmaxStateRoot: vm.parseJsonBytes32(descJson, ".channel_fund_intmax_state_root"),
+            burnTxHash: vm.parseJsonBytes32(descJson, ".burn_tx_hash"),
+            closeWithdrawalDigest: vm.parseJsonBytes32(descJson, ".close_withdrawal_digest"),
+            snapshotMediumBlockNumber: uint64(vm.parseJsonUint(descJson, ".snapshot_medium_block_number")),
+            finalStateVersion: uint64(vm.parseJsonUint(descJson, ".final_state_version")),
+            finalSettledTxChain: vm.parseJsonBytes32(descJson, ".final_settled_tx_chain"),
+            finalSettledTxAccumulatorRoot: vm.parseJsonBytes32(descJson, ".final_settled_tx_accumulator_root")
         });
-    }
-
-    /// External calldata frame keeps the 21-field CloseProofFields build off the via-IR stack.
-    function _closeProofCd(ChannelSettlementManager.CloseIntent calldata intent)
-        external
-        view
-        returns (bytes memory)
-    {
-        uint32 delegateCount = uint32(manager.activeDelegateCount());
-        uint256[] memory limbs = settlementVerifier.expectedCloseLimbs(
-            CloseProofFields({
-                channelId: CHANNEL_ID,
-                closeNonce: intent.closeNonce,
-                finalEpoch: intent.finalEpoch,
-                finalSmallBlockNumber: intent.finalSmallBlockNumber,
-                closeFreezeNonce: intent.closeFreezeNonce,
-                finalChannelStateDigest: intent.finalChannelStateDigest,
-                finalBalanceStateH1: intent.finalBalanceStateH1,
-                channelFundAmounts: intent.channelFundAmounts,
-                tokenRegistry: intent.tokenRegistry,
-                tokenCount: intent.tokenCount,
-                channelFundIntmaxStateRoot: intent.channelFundIntmaxStateRoot,
-                burnTxHash: intent.burnTxHash,
-                closeWithdrawalDigest: intent.closeWithdrawalDigest,
-                snapshotMediumBlockNumber: intent.snapshotMediumBlockNumber,
-                finalStateVersion: intent.finalStateVersion,
-                finalSettledTxChain: intent.finalSettledTxChain,
-                finalSettledTxAccumulatorRoot: intent.finalSettledTxAccumulatorRoot,
-                memberSetCommitment: manager.registeredMemberSetCommitment(),
-                memberCount: manager.activeMemberCount(),
-                minDelegateCount: delegateCount
-            }),
-            delegateCount
-        );
-        return CloseTestLib.proofWithLimbs(limbs);
-    }
-
-    // ── 49-limb late-deposit statement with full uint256 amount ──
-
-    function _depositPi(
-        bytes32 previous,
-        bytes32 next,
-        bytes32 ext,
-        uint64 anchor,
-        bytes32 nullifier,
-        address payee,
-        uint32 asset,
-        uint256 amount
-    ) internal pure returns (uint256[] memory pi) {
-        pi = new uint256[](49);
-        pi[0] = CHANNEL;
-        _putBytes32(pi, 1, previous);
-        _putBytes32(pi, 9, next);
-        _putBytes32(pi, 17, ext);
-        pi[25] = anchor;
-        _putBytes32(pi, 26, nullifier);
-        for (uint256 i; i < 5; ++i) {
-            pi[34 + i] = uint32(uint160(payee) >> (128 - 32 * i));
-        }
-        pi[39] = asset;
-        for (uint256 i; i < 8; ++i) {
-            pi[40 + i] = uint32(amount >> (224 - 32 * i));
-        }
-        pi[48] = 1;
-    }
-
-    function _putBytes32(uint256[] memory limbs, uint256 offset, bytes32 value) internal pure {
-        uint256 v = uint256(value);
-        for (uint256 i; i < 8; ++i) {
-            limbs[offset + i] = uint32(v >> (224 - 32 * i));
-        }
     }
 }

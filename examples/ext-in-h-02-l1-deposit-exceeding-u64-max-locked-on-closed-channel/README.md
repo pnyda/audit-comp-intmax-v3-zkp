@@ -53,9 +53,16 @@ No malicious third party is required; any legitimate caller interacting directly
 
 # Reproduction
 
-The Foundry test `contracts/test/ext-in-h-02-l1-deposit-exceeding-u64-max-locked-on-closed-channel.t.sol` (symlinked from `examples/ext-in-h-02-l1-deposit-exceeding-u64-max-locked-on-closed-channel/ext-in-h-02-l1-deposit-exceeding-u64-max-locked-on-closed-channel.t.sol`) runs against the unmodified `IntmaxRollup`, `ChannelSettlementManager`, `ChannelSettlementVerifier`, and `CloseFundingMaterializer` contracts. Only the MLE cryptographic verifier adapters are mocked using the repository's standard `MockPinnedMleVerifierV2`.
+The zero-mock PoC consists of a Rust fixture generator (`examples/ext-in-h-02-l1-deposit-exceeding-u64-max-locked-on-closed-channel/main.rs`) and a Foundry test (`contracts/test/ext-in-h-02-l1-deposit-exceeding-u64-max-locked-on-closed-channel.t.sol`, symlinked in this directory). It runs against the unmodified `IntmaxRollup`, `BlobKZGVerifierExt`, `PinnedMleVerifierV2`, `ChannelSettlementManager`, `ChannelSettlementVerifier`, and `CloseFundingMaterializer` contracts using real `ChannelClose`, `CloseAssetBacking`, and `LateDeposit` MLE/WHIR proofs—no mocks.
 
-Run from `contracts/`:
+1. Generate the real MLE proofs from the repo root:
+
+```bash
+cargo run --release --features "close-fixture-bin authenticated-tail-receive" \
+  --example ext-in-h-02-l1-deposit-exceeding-u64-max-locked-on-closed-channel
+```
+
+2. Run the Foundry test from `contracts/`:
 
 ```bash
 forge test --offline --match-path test/ext-in-h-02-l1-deposit-exceeding-u64-max-locked-on-closed-channel.t.sol -vv
@@ -63,8 +70,8 @@ forge test --offline --match-path test/ext-in-h-02-l1-deposit-exceeding-u64-max-
 
 The test suite passes both tests:
 
-- `test_depositAboveU64MaxIsPermanentlyLockedAfterChannelClose`: submits a `19 ether` (`19000000000000000000` wei > `18446744073709551615`) native ETH deposit into `IntmaxRollup.totalEscrowed`, registers, closes, and materializes the channel, and calls `materializer.claimLateDeposit(manager, abi.encode(pi))`. Because upper limb `pi[45]` is `1`, `claimLateDeposit` reverts with `CloseFundingMaterializer.InvalidLateDeposit`. The test verifies `totalEscrowed` and `address(rollup).balance` remain `19 ether`, `pendingWithdrawals(depositor)` remains `0`, the late cursor/anchor/nullifier remain untouched, and `IntmaxRollup.withdraw(1)` (`contracts/src/IntmaxRollup.sol:1738`) reverts with `NothingToWithdraw`.
-- `test_controlSubU64DepositIsRefundableThroughSameLane`: runs the identical flow with `1_000_000` wei (`pi[45] == 0`) and confirms `claimLateDeposit` succeeds, debits `totalEscrowed` to `0`, advances the cursor and consumes the nullifier, and `IntmaxRollup.withdraw(1_000_000)` pays out cleanly leaving `address(rollup).balance == 0`.
+- `test_depositAboveU64MaxIsPermanentlyLockedAfterChannelClose`: submits a `19 ether` (`19000000000000000000` wei > `18446744073709551615`) native ETH deposit into `IntmaxRollup.totalEscrowed`, registers, closes, and materializes the channel with real `CloseAssetBacking` and `ChannelClose` MLE proofs, and calls `materializer.claimLateDeposit(manager, overflowProof)` with a real `LateDepositCircuit` MLE proof. `verifyCompactPublicInputs` authenticates upper limb `pi[45] == 1`, and `claimLateDeposit` reverts with `CloseFundingMaterializer.InvalidLateDeposit`. The test verifies `totalEscrowed` remains `19 ether`, `pendingWithdrawals(depositor)` remains `0`, the late cursor/anchor/nullifier remain untouched, and `IntmaxRollup.withdraw(1)` (`contracts/src/IntmaxRollup.sol:1738`) reverts with `NothingToWithdraw`.
+- `test_controlSubU64DepositIsRefundableThroughSameLane`: runs the identical flow with `1_000_000` wei (`pi[45] == 0`) using a real `LateDepositCircuit` MLE proof and confirms `claimLateDeposit` succeeds, debits `totalEscrowed` to `0`, advances the cursor and consumes the nullifier, and `IntmaxRollup.withdraw(1_000_000)` pays out cleanly.
 
 The secondary Rust paths (`channel_member.rs` refusal and `wallet_core.rs` truncation) and the ERC-20 deposit variant (which shares the same `deposit` acceptance and `claimLateDeposit` upper-limb gate) are confirmed by static code inspection and are not separately executed by the Solidity PoC.
 

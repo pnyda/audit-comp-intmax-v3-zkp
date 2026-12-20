@@ -5,8 +5,9 @@ import {Test} from "forge-std/Test.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {IntmaxRollup} from "../src/IntmaxRollup.sol";
 import {BlobKZGVerifierExt} from "../src/BlobKZGVerifier.sol";
-import {TestProofDaVerifier} from "./helpers/ProofDaTestHelper.sol";
-import {MockPinnedMleVerifierV2} from "./helpers/MockPinnedMleVerifierV2.sol";
+import {IPinnedMleVerifierV2} from "../src/IPinnedMleVerifierV2.sol";
+import {PinnedMleVerifierV2} from "@mle/PinnedMleVerifierV2.sol";
+import {FixtureLib} from "../script/FixtureLib.sol";
 
 /// @notice PoC demonstrating that a producer block whose `(deposit_hash_chain,
 ///         channel_reg_hash_chain)` pair was never recorded as an L1 pending-chains checkpoint
@@ -43,15 +44,19 @@ contract UnrecordedPendingChainsPairRegistrationWedgeTest is Test {
     address internal constant ATTACKER = address(0xBEEF);
 
     function setUp() public {
+        (, PinnedMleVerifierV2 validityAdapter) = FixtureLib.deployPinnedMleV2(FixtureLib.loadMleConfig());
+        (, PinnedMleVerifierV2 withdrawalAdapter) =
+            FixtureLib.deployPinnedMleV2(FixtureLib.loadWithdrawalMleConfig());
+        bytes32 genesis = vm.parseJsonBytes32(FixtureLib.loadBlock(), ".genesis_state_root");
         rollup = new IntmaxRollup(
             address(this),
-            new MockPinnedMleVerifierV2(31337),
-            new MockPinnedMleVerifierV2(31337),
-            bytes32(0),
+            IPinnedMleVerifierV2(address(validityAdapter)),
+            IPinnedMleVerifierV2(address(withdrawalAdapter)),
+            genesis,
             0.1 ether,
             0.001 ether
         );
-        rollup.setKzgVerifier(BlobKZGVerifierExt(address(new TestProofDaVerifier())));
+        rollup.setKzgVerifier(new BlobKZGVerifierExt());
         rollup.setBlockProducer(address(this), true);
         vm.deal(address(this), 100 ether);
     }

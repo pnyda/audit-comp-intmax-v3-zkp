@@ -6,7 +6,6 @@ import {BlobKZGVerifierExt} from "../src/BlobKZGVerifier.sol";
 import {IPinnedMleVerifierV2} from "../src/IPinnedMleVerifierV2.sol";
 import {PinnedMleVerifierV2} from "@mle/PinnedMleVerifierV2.sol";
 import {FixtureLib} from "../script/FixtureLib.sol";
-import {TestProofDaVerifier} from "./helpers/ProofDaTestHelper.sol";
 import {WithdrawNativeE2EBase} from "./WithdrawNativeE2EBase.sol";
 
 /// @title End-to-End L1 Escrow Drain via Uncommitted `extra_looking_values` in `plonky2_keccak` CTL
@@ -49,15 +48,40 @@ contract Plonky2KeccakUncommittedCtlDrainPoC is WithdrawNativeE2EBase {
             0.1 ether,
             0.001 ether
         );
-        rollup.setKzgVerifier(BlobKZGVerifierExt(address(new TestProofDaVerifier())));
+        rollup.setKzgVerifier(new BlobKZGVerifierExt());
         rollup.setBlockProducer(poster, true);
+    }
+
+    function _runLifecycleWithRealKzg() internal {
+        string memory sidecarJson = vm.readFile(
+            string.concat(vm.projectRoot(), POC_DATA_DIR, "kzg_sidecar.json")
+        );
+        bytes32[] memory blobHashes = vm.parseJsonBytes32Array(sidecarJson, ".versioned_hashes");
+        bytes memory sidecars = vm.parseJsonBytes(sidecarJson, ".sidecars");
+
+        vm.blobhashes(blobHashes);
+        vm.deal(poster, 10 ether);
+        bytes32 finalStateRoot = vm.parseJsonBytes32(lifecycleJson, ".final_state_root");
+        bytes32 proofHash = vm.parseJsonBytes32(lifecycleJson, ".proof_hash");
+        uint32 proofLength = uint32(vm.parseJsonUint(lifecycleJson, ".proof_length"));
+
+        _registerChannel();
+        _postRound(0, proofHash, proofLength, finalStateRoot);
+        _depositFromFixture();
+        _postRound(1, proofHash, proofLength, finalStateRoot);
+        uint256 finalSubId = _postRound(2, proofHash, proofLength, finalStateRoot);
+
+        bytes memory vproof = FixtureLib.parseCompactProofV2(_validityMleJson());
+        rollup.attestProofData(finalSubId, vproof, sidecars);
+        assertTrue(rollup.finalize(finalSubId, finalStateRoot, _parseVpis(), vproof), "finalize failed");
+        assertEq(rollup.latestFinalizedStateRoot(), finalStateRoot, "finalized state root mismatch");
     }
 
     function test_uncommittedCtl_drainsIntmaxRollup() public {
         require(fixturesReady, "checked-in lifecycle/withdrawal fixtures required");
 
-        // 1. Run the real honest lifecycle: registerChannel -> deposit(6) -> postBlock x3 -> finalize.
-        _runLifecycleThroughFinalize();
+        // 1. Run the real honest lifecycle with real KZG attestation: registerChannel -> deposit(6) -> postBlock x3 -> attest -> finalize.
+        _runLifecycleWithRealKzg();
 
         // 2. An innocent victim deposits 100 ETH into IntmaxRollup after the finalized block.
         address victim = makeAddr("innocentVictim");

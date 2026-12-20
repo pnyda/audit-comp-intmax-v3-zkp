@@ -52,48 +52,18 @@ Note that simply constraining the inactive tail to zero in `ChannelCloseCircuit`
 
 Two standalone PoCs are included and generate all inputs programmatically:
 
-1. **Solidity L1 PoC:** `contracts/test/channel-close-inactive-token-padding-imtf-freeze.t.sol` (symlinked at `examples/channel-close-inactive-token-padding-imtf-freeze/channel-close-inactive-token-padding-imtf-freeze.t.sol`) exercises the unmodified production `ChannelSettlementVerifier`, `CloseFundingMaterializer`, and `IntmaxRollup` contracts (mocking only the external MLE proof adapters via `MockPinnedMleVerifierV2` and the Manager getters via the existing `LyingManager` stub from `MaterializerTrustBoundary.t.sol`). It shows that:
-   - With `token_count = 1`, `registry = [0, ...]`, and `amounts = [75, 1, 0, ...]`, `verifier.tokenFundsDigest` produces two distinct digests (`closeImtf != zeroPadImtf`).
-   - After attesting `zeroPadImtf` on `CloseFundingMaterializer`, `hasSignedHeadBacking` returns `true` for `zeroPadImtf` and `false` for `closeImtf`, and `requireSignedHeadBacking(CHANNEL_ID, SETTLED_CHAIN, closeImtf)` reverts `BackingProofNotAttested` while `zeroPadImtf` is accepted.
-   - Even if a close were finalized with `finalizedTokenFundsDigest = closeImtf` and active-prefix storage `(tokenCount = 1, amount = 75)`, `materializeSignedHead` reverts `ChannelExitTokenFundsDigestMismatch`, leaving `materializedChannelExit(CHANNEL_ID) == 0` and all `5 ether` locked in `rollup.totalEscrowed()`.
-
-Run from `contracts/`:
-
-```bash
-forge test --match-path test/channel-close-inactive-token-padding-imtf-freeze.t.sol -vv
-```
-
-Verified output (exit code `0`):
-
-```text
-Ran 1 test for test/channel-close-inactive-token-padding-imtf-freeze.t.sol:ChannelCloseInactiveTokenPaddingImtfFreezeTest
-[PASS] test_inactiveTokenPaddingDivergesCloseImtfAndBricksCloseAdmission() (gas: 1320787)
-Logs:
-  close-side IMTF (full signed vector, amounts[1]=1): 0x6dfcf3385e306c47ba73bd9aa945dbffb13ac335da167e6f90955e4d6862a558
-  zero-padded backing IMTF (amounts[1]=0): 0x0b333031f9dddb79a26f0b786daca62ffb1f839a6b2aef9df9c6134f5770c491
-  PASS: requireSignedHeadBacking(closeImtf) reverted BackingProofNotAttested
-  PASS: requireSignedHeadBacking(zeroPadImtf) accepted
-  PASS: materializeSignedHead(forced closeImtf) reverted ChannelExitTokenFundsDigestMismatch
-  locked rollup.totalEscrowed() wei: 5000000000000000000
-
-Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 3.44ms (781.21µs CPU time)
-```
-
-2. **Companion Rust PoC:** `examples/channel-close-inactive-token-padding-imtf-freeze/main.rs` (enabled via the off-by-default `poc-imtf-wasm-wallet` Cargo feature flag exposing `wasm_wallet` on native targets, configured via `required-features` in `Cargo.toml`) demonstrates `wallet_sign_state(0)` signing a malformed genesis with `amounts[1] = 1`, both `IMTF` digests matching the Solidity test byte-for-byte, and `build_close_funding_proposal` rejecting the malformed head.
-
-Run from the repository root:
+1. **Rust PoC & KZG sidecar generator:** `examples/channel-close-inactive-token-padding-imtf-freeze/main.rs` (enabled via the off-by-default `poc-imtf-wasm-wallet` Cargo feature flag) demonstrates `wallet_sign_state(0)` signing a malformed genesis with `amounts[1] = 1`, computes both `IMTF` digests (matching the Solidity test and `close_asset_backing_mle.json` byte-for-byte), verifies `build_close_funding_proposal` rejects the malformed head, and writes the real EIP-4844 KZG sidecar (`kzg_sidecar.json`) for `close_lifecycle_validity_mle.json`:
 
 ```bash
 cargo run --release --features poc-imtf-wasm-wallet --example channel-close-inactive-token-padding-imtf-freeze
 ```
 
-Verified output (exit code `0`):
+2. **Zero-mock Solidity L1 PoC:** `contracts/test/channel-close-inactive-token-padding-imtf-freeze.t.sol` (symlinked at `examples/channel-close-inactive-token-padding-imtf-freeze/channel-close-inactive-token-padding-imtf-freeze.t.sol`) exercises the unmodified production `IntmaxRollup`, `BlobKZGVerifierExt`, `PinnedMleVerifierV2`, `ChannelSettlementVerifier`, `CloseFundingMaterializer`, and `ChannelSettlementManager` contracts with the real 3-block validity MLE proof, real KZG attestation, and real `CloseAssetBacking` MLE proof (`close_asset_backing_mle.json`). It shows that `verifier.tokenFundsDigest` produces two distinct digests (`closeImtf != zeroPadImtf`), `hasSignedHeadBacking` returns `true` for `zeroPadImtf` and `false` for `closeImtf`, and `requireSignedHeadBacking(channelId, settledChain, closeImtf)` reverts `BackingProofNotAttested` while `zeroPadImtf` is accepted, leaving `materializedChannelExit(channelId) == 0` and escrowed ETH locked.
 
-```text
-RUST wallet_sign_state(0) signed malformed genesis (token_count=1, amounts[0]=75, amounts[1]=1); verify_all_signatures OK
-RUST close-side full-vector IMTF = 0x6dfcf3385e306c47ba73bd9aa945dbffb13ac335da167e6f90955e4d6862a558
-RUST zero-padded IMTF = 0x0b333031f9dddb79a26f0b786daca62ffb1f839a6b2aef9df9c6134f5770c491
-RUST build_close_funding_proposal rejected malformed head: inactive fund-vector positions must be zero
+Run from `contracts/`:
+
+```bash
+forge test --match-path test/channel-close-inactive-token-padding-imtf-freeze.t.sol -vv
 ```
 
 # Fix

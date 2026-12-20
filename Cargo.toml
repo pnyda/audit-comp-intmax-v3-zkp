@@ -277,6 +277,21 @@ name = "channel-close-inactive-token-padding-imtf-freeze"
 path = "examples/channel-close-inactive-token-padding-imtf-freeze/main.rs"
 required-features = ["poc-imtf-wasm-wallet"]
 
+[[example]]
+name = "empty-genesis-head-unclosable-bind-floor"
+path = "examples/empty-genesis-head-unclosable-bind-floor/main.rs"
+required-features = ["close-fixture-bin", "authenticated-tail-receive"]
+
+[[example]]
+name = "ext-in-h-02-l1-deposit-exceeding-u64-max-locked-on-closed-channel"
+path = "examples/ext-in-h-02-l1-deposit-exceeding-u64-max-locked-on-closed-channel/main.rs"
+required-features = ["close-fixture-bin", "authenticated-tail-receive"]
+
+[[example]]
+name = "late-incoming-unregistered-token-freeze"
+path = "examples/late-incoming-unregistered-token-freeze/main.rs"
+required-features = ["close-fixture-bin", "authenticated-tail-receive"]
+
 [[bench]]
 name = "proof_bench"
 harness = false

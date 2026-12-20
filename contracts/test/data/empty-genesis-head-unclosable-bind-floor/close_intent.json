@@ -1,0 +1,51 @@
+{
+  "channel_id": 2,
+  "close_nonce": 1,
+  "final_epoch": 3,
+  "final_small_block_number": 7,
+  "close_freeze_nonce": 1,
+  "final_channel_state_digest": "0x20401e3ea842eaf00e15c5b59d9cc050c4d507d681b22cf511de02268b132daf",
+  "final_balance_state_h1": "0x2bfb17fc674e69b441c5f01d5f8dbccf00fb1cf9d15fb2dab2aab7465e8c9a17",
+  "channel_fund_intmax_state_root": "0x65fab2e06add194475e8e31c05e3765d286956d7297ab88e008e9c223391c70e",
+  "burn_tx_hash": "0x0000000000000000000000000000000000000000000000000000000000000000",
+  "close_withdrawal_digest": "0x32f9eb49555a45402a4f1952ea6852dcf4865cd277d3b6baa5473adf47fe0a7e",
+  "snapshot_medium_block_number": 0,
+  "final_state_version": 9,
+  "final_settled_tx_chain": "0x0000000000000000000000000000000000000000000000000000000000000000",
+  "final_settled_tx_accumulator_root": "0x0000000000000000000000000000000000000000000000000000000000000000",
+  "close_intent_digest": "0xb7c07ec0e46b95f365d144df107f986178ec28b734364250e340b7915d66a433",
+  "member_set_commitment": "0x725be7b857d3966c101c034163575801b937debc2e1d449b2751d2cbe4ba6105",
+  "member_count": 3,
+  "delegate_count": 0,
+  "member_pk_gs": [
+    "0x198ecb0e013efe79d27b5bc55c4d673e9f8cf60db46bb4babcdd0b1a98260ffe",
+    "0x065c01ba0cfe56ce4fc9bdb9acd7acf9377be6dfa9681ccd15e9bc71194c8b37",
+    "0x117807c337e2b3906c7d00ac3172f006f468375c98a6b5278fc83fc3374d231d"
+  ],
+  "channel_fund_amounts": [
+    "0",
+    "0",
+    "0",
+    "0",
+    "0",
+    "0",
+    "0",
+    "0",
+    "0",
+    "0"
+  ],
+  "token_registry": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+  ],
+  "token_count": 1,
+  "token_funds_digest": "0x86e844b23d51cca20a0d5c2cb818c1e4cb50c02e57062784c0721af30cc6319d"
+}

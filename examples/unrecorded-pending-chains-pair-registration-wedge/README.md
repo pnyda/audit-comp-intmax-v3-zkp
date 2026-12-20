@@ -85,7 +85,7 @@ Exploitation succeeds whenever the L1 interleaving of `deposit` and `registerCha
 
 # Reproduction
 
-The Foundry PoC is located at `contracts/test/unrecorded-pending-chains-pair-registration-wedge.t.sol` (symlinked at `examples/unrecorded-pending-chains-pair-registration-wedge/unrecorded-pending-chains-pair-registration-wedge.t.sol`). It generates all fixtures programmatically and attacks the unmodified `IntmaxRollup` contract (using only the repository's existing test doubles `MockPinnedMleVerifierV2` and `TestProofDaVerifier` for the external proof verifiers). The Rust producer's stale-chain ordering and lack of deposit reconciliation are established statically in the source locations cited in `# Vulnerability`.
+The zero-mock Foundry PoC is located at `contracts/test/unrecorded-pending-chains-pair-registration-wedge.t.sol` (symlinked at `examples/unrecorded-pending-chains-pair-registration-wedge/unrecorded-pending-chains-pair-registration-wedge.t.sol`). It deploys unmodified `IntmaxRollup` wired with real `PinnedMleVerifierV2` adapters and `BlobKZGVerifierExt`. The Rust producer's stale-chain ordering and lack of deposit reconciliation are established statically in the source locations cited in `# Vulnerability`.
 
 The PoC verifies:
 

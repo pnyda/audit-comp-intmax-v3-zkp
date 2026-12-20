@@ -69,15 +69,21 @@ No privileged L1 role or cryptographic break is needed. Two trigger paths exploi
 
 # Reproduction
 
-The Solidity PoC lives at `contracts/test/empty-genesis-head-unclosable-bind-floor.t.sol` (symlinked at `examples/empty-genesis-head-unclosable-bind-floor/empty-genesis-head-unclosable-bind-floor.t.sol`). It generates all fixtures programmatically and attacks the unmodified `ChannelSettlementManager`, `CloseFundingMaterializer`, and `ChannelSettlementVerifier` binder. Only the external MLE proof adapters (`MockPinnedMleVerifierV2`) and the Rollup ledger (`EmptyGenesisBindFloorRollup`, a `MockRollupRegistry` double with a settable head) are stand-ins.
+The zero-mock PoC consists of a Rust fixture generator (`examples/empty-genesis-head-unclosable-bind-floor/main.rs`) and a Foundry test (`contracts/test/empty-genesis-head-unclosable-bind-floor.t.sol`, symlinked in this directory). It exercises the unmodified `IntmaxRollup`, `BlobKZGVerifierExt`, `PinnedMleVerifierV2`, `ChannelSettlementVerifier`, `CloseFundingMaterializer`, and `ChannelSettlementManager` with real validity, `CloseAssetBacking`, and `ChannelClose` MLE/WHIR proofs and real EIP-4844 KZG sidecars—no mocks.
 
-The suite covers three tests:
+The suite covers two tests:
 
-- `test_control_boundAtZero_genesisClosesAndDepositRefunded`: when bound at head `0`, the empty-genesis backing (`block_r = 0`) passes `submitCloseIntent`, `finalizeCloseGuarded`, and `materializeSignedHead`, and `claimLateDeposit` refunds `5 ether`.
-- `test_bug_boundAtThree_closePendingForeverDepositFrozen`: when bound at head `3`, `attestSignedHeadBacking` accepts the genesis receipt, but `submitCloseIntent` reverts `BackingProofNotAttested`; `cancelClose` and `finalizeCloseGuarded` revert `CloseNotActive`; a second `requestClose` reverts `ChannelAlreadyFrozen`; and after warping 365 days and advancing the head to `400`, `submitCloseIntent` still reverts `BackingProofNotAttested` and `claimLateDeposit` still reverts `ChannelExitManagerNotClosed`, with `5 ether` stuck in escrow and status permanently `ClosePending`.
-- `test_escape_requiresNewNofNSignedImportHead`: a newly signed import head with `processedSend = 4 >= 3` is admitted after the freeze, proving that recovery requires fresh N-of-N signatures including the stalling or refusing co-signer's.
+- `test_control_boundAtZero_genesisClosesAndMaterializes`: when channel 2 is bound at head `0`, the real empty-genesis `CloseAssetBacking` (`block_r = 0`) and `ChannelClose` MLE proofs pass `submitCloseIntent`, `finalizeCloseGuarded`, and `materializeSignedHead`.
+- `test_bug_boundAtThree_closePendingForeverDepositFrozen`: channel 1 advances the real `IntmaxRollup` to finalized block `3` via real validity MLE + KZG attestation; channel 2 is then bound at head `3` and receives a real `5 ether` L1 deposit. `attestSignedHeadBacking` accepts the genesis receipt, but `submitCloseIntent` reverts `BackingProofNotAttested`; `cancelClose` and `finalizeCloseGuarded` revert `CloseNotActive`; a second `requestClose` reverts `ChannelAlreadyFrozen`; and after warping 365 days, `submitCloseIntent` still reverts `BackingProofNotAttested` and `claimLateDeposit` still reverts `ChannelExitManagerNotClosed`, with `5 ether` permanently trapped in `rollup.totalEscrowed()`.
 
-Run from `contracts/`:
+1. Generate the real MLE proofs and KZG sidecar from the repo root:
+
+```bash
+cargo run --release --features "close-fixture-bin authenticated-tail-receive" \
+  --example empty-genesis-head-unclosable-bind-floor
+```
+
+2. Run the Foundry test from `contracts/`:
 
 ```bash
 forge test --match-path test/empty-genesis-head-unclosable-bind-floor.t.sol -vv
@@ -86,13 +92,10 @@ forge test --match-path test/empty-genesis-head-unclosable-bind-floor.t.sol -vv
 Verified output:
 
 ```text
-Ran 3 tests for test/empty-genesis-head-unclosable-bind-floor.t.sol:EmptyGenesisHeadUnclosableBindFloorTest
-[PASS] test_bug_boundAtThree_closePendingForeverDepositFrozen() (gas: 8598013)
-[PASS] test_control_boundAtZero_genesisClosesAndDepositRefunded() (gas: 8922085)
-[PASS] test_escape_requiresNewNofNSignedImportHead() (gas: 8739334)
-Suite result: ok. 3 passed; 0 failed; 0 skipped; finished in 5.54ms (8.66ms CPU time)
-
-Ran 1 test suite in 6.27ms (5.54ms CPU time): 3 tests passed, 0 failed, 0 skipped (3 total tests)
+Ran 2 tests for test/empty-genesis-head-unclosable-bind-floor.t.sol:EmptyGenesisHeadUnclosableBindFloorTest
+[PASS] test_bug_boundAtThree_closePendingForeverDepositFrozen() (gas: 167857796)
+[PASS] test_control_boundAtZero_genesisClosesAndMaterializes() (gas: 92088122)
+Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 2.56s (2.59s CPU time)
 ```
 
 # Fix

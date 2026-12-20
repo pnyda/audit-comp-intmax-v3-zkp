@@ -1,263 +1,179 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
-import {Test} from "forge-std/Test.sol";
 import {IntmaxRollup} from "../src/IntmaxRollup.sol";
 import {BlobKZGVerifierExt} from "../src/BlobKZGVerifier.sol";
 import {IPinnedMleVerifierV2} from "../src/IPinnedMleVerifierV2.sol";
-import {TestProofDaVerifier} from "./helpers/ProofDaTestHelper.sol";
-import {MockPinnedMleVerifierV2} from "./helpers/MockPinnedMleVerifierV2.sol";
+import {PinnedMleVerifierV2} from "@mle/PinnedMleVerifierV2.sol";
+import {FixtureLib} from "../script/FixtureLib.sol";
+import {WithdrawNativeE2EBase} from "./WithdrawNativeE2EBase.sol";
 
-/// @dev Mirrors `PinnedMleVerifierV2.compactFraudVerdictBody` (lines 190-192) exactly:
-///      when `compactProof` is a cryptographically valid proof (passes `verifyCompactWithConfig`),
-///      `fraudVerdictCompact` returns `ENCODED_VALID` (1) if its public inputs match
-///      `expectedPiHash` and `ENCODED_PI_MISMATCH` (4) otherwise — NEVER `ENCODED_INVALID` (0).
-contract ReplayedProofFraudSemanticsVerifier is IPinnedMleVerifierV2 {
-    error MockMleWrongChain(uint256 actualChainId, uint256 allowedChainId);
-    error MockMleVerificationRejected();
-
-    uint8 internal constant MLE_INVALID = 0;
-    uint8 internal constant MLE_VALID = 1;
-    uint8 internal constant MLE_UNEVALUABLE = 2;
-    uint8 internal constant MLE_PI_MISMATCH = 4;
-
-    uint256 public immutable override allowedChainId;
-
-    constructor(uint256 allowedChainId_) {
-        allowedChainId = allowedChainId_;
-    }
-
-    function core() external view override returns (address) {
-        return address(this);
-    }
-
-    function verifyCompactPublicInputs(bytes calldata compactProof)
-        external
-        view
-        override
-        returns (uint256[] memory publicInputs)
-    {
-        if (block.chainid != allowedChainId) {
-            revert MockMleWrongChain(block.chainid, allowedChainId);
-        }
-        publicInputs = abi.decode(compactProof, (uint256[]));
-        if (keccak256(abi.encode(publicInputs)) != keccak256(compactProof)) {
-            revert MockMleVerificationRejected();
-        }
-    }
-
-    function fraudVerdictCompact(bytes calldata compactProof, bytes32 expectedPiHash)
-        external
-        view
-        override
-        returns (uint8)
-    {
-        if (block.chainid != allowedChainId) return MLE_UNEVALUABLE;
-        uint256[] memory pis = abi.decode(compactProof, (uint256[]));
-        if (pis.length != 8) return MLE_PI_MISMATCH;
-        uint256 h = uint256(expectedPiHash);
-        for (uint256 i = 0; i < 8; i++) {
-            if (pis[i] != ((h >> (224 - i * 32)) & 0xFFFFFFFF)) {
-                return MLE_PI_MISMATCH;
-            }
-        }
-        return MLE_VALID;
-    }
-}
-
-/// @title FraudProofEvasionReplayedValidProofTest
-/// @notice Demonstrates that a malicious authorized block producer can post an unfinalizable
-///         batch carrying any previously finalized valid compact proof in its blob, completely
-///         evading `fraudProof` conviction and bond forfeiture, stalling finalization for 3,600
-///         L1 blocks (~12h) per cycle and repeating indefinitely with zero bond loss.
-contract FraudProofEvasionReplayedValidProofTest is Test {
-    IntmaxRollup public rollup;
-    ReplayedProofFraudSemanticsVerifier public validityVerifier;
-    TestProofDaVerifier public kzg;
-
-    address public honestProducer = makeAddr("honestProducer");
+/// @title FraudProofEvasionReplayedValidProofTest (zero mocks)
+/// @notice Uses unmodified `IntmaxRollup`, real `PinnedMleVerifierV2` + `MleVerifierV2`,
+///         real `BlobKZGVerifierExt` (real EIP-4844 `0x0a` point-evaluation precompile),
+///         and the real compact validity proof from `lifecycle_validity_mle.json` to demonstrate
+///         that a malicious authorized block producer can replay a previously finalized valid
+///         compact proof onto an unprovable batch, pass real KZG attestation, completely evade
+///         `fraudProof` conviction (real `PinnedMleVerifierV2.fraudVerdictCompact` returns
+///         `ENCODED_PI_MISMATCH = 4`), stall finalization for 3,600 L1 blocks (~12h), and recover
+///         100% of its bond at timeout.
+contract FraudProofEvasionReplayedValidProofTest is WithdrawNativeE2EBase {
     address public maliciousProducer = makeAddr("maliciousProducer");
     address public challenger = makeAddr("challenger");
-    address public fraudTreasury = makeAddr("fraudTreasury");
 
-    uint256 internal constant BASE_STAKE = 1 ether;
-    uint256 internal constant POST_STAKE = 0.1 ether;
+    uint256 internal constant BASE_STAKE = 0.1 ether;
+    uint256 internal constant POST_STAKE = 0.001 ether;
     uint256 internal constant FINALIZE_DEADLINE_BLOCKS = 3600;
 
-    function setUp() public {
-        validityVerifier = new ReplayedProofFraudSemanticsVerifier(block.chainid);
-        MockPinnedMleVerifierV2 withdrawalVerifier = new MockPinnedMleVerifierV2(block.chainid);
+    function setUp() public override {
+        string memory root = string.concat(vm.projectRoot(), "/test/data/");
+        string memory sidecarPath = string.concat(
+            root, "fraud-proof-evasion-replayed-valid-proof/kzg_sidecar.json"
+        );
+        if (!vm.exists(sidecarPath)) {
+            fixturesReady = false;
+            return;
+        }
+        payoutJson = vm.readFile(string.concat(root, "withdrawal_payout.json"));
+        lifecycleJson = vm.readFile(string.concat(root, "lifecycle.json"));
+        string memory validityConfigJson = vm.readFile(string.concat(root, "lifecycle_validity_mle_config.json"));
+        string memory withdrawalConfigJson = vm.readFile(string.concat(root, "withdrawal_mle_config.json"));
+
+        (, PinnedMleVerifierV2 validityAdapter) = FixtureLib.deployPinnedMleV2(validityConfigJson);
+        (, PinnedMleVerifierV2 withdrawalAdapter) = FixtureLib.deployPinnedMleV2(withdrawalConfigJson);
+        bytes32 genesis = vm.parseJsonBytes32(lifecycleJson, ".genesis_state_root");
+
         rollup = new IntmaxRollup(
             fraudTreasury,
-            validityVerifier,
-            withdrawalVerifier,
-            bytes32(uint256(0x1111)), // non-zero genesis root
+            IPinnedMleVerifierV2(address(validityAdapter)),
+            IPinnedMleVerifierV2(address(withdrawalAdapter)),
+            genesis,
             BASE_STAKE,
             POST_STAKE
         );
-        kzg = new TestProofDaVerifier();
-        rollup.setKzgVerifier(BlobKZGVerifierExt(address(kzg)));
-        rollup.setBlockProducer(honestProducer, true);
+        // Real unmodified BlobKZGVerifierExt (no TestProofDaVerifier mock).
+        rollup.setKzgVerifier(new BlobKZGVerifierExt());
+        rollup.setBlockProducer(poster, true);
         rollup.setBlockProducer(maliciousProducer, true);
-
-        vm.deal(honestProducer, 10 ether);
         vm.deal(maliciousProducer, 10 ether);
         vm.deal(challenger, 10 ether);
+        fixturesReady = true;
     }
 
-    function _piLimbs(bytes32 piHash) internal pure returns (bytes memory) {
-        uint256[] memory pis = new uint256[](8);
-        uint256 h = uint256(piHash);
-        for (uint256 i = 0; i < 8; i++) {
-            pis[i] = (h >> (224 - i * 32)) & 0xFFFFFFFF;
-        }
-        return abi.encode(pis);
-    }
+    function test_maliciousProducerEvadesFraudProofByReplayingPriorValidProof() public {
+        require(
+            fixturesReady,
+            "missing kzg_sidecar.json: run `cargo run --release --example fraud-proof-evasion-replayed-valid-proof`"
+        );
 
-    function _computePIHash(IntmaxRollup.ValidityPublicInputs memory pis) internal pure returns (bytes32) {
-        return keccak256(
-            abi.encodePacked(
-                pis.initialBlockNumber,
-                pis.initialBlockChain,
-                pis.initialExtCommitment,
-                pis.finalBlockNumber,
-                pis.finalBlockChain,
-                pis.finalExtCommitment,
-                pis.prover
+        // 1. Honest producer executes and finalizes the real 3-block lifecycle using the real
+        //    compact validity MLE proof `vproof` and real EIP-4844 KZG attestation.
+        bytes memory vproof = FixtureLib.parseCompactProofV2(_validityMleJson());
+        string memory sidecarJson = vm.readFile(
+            string.concat(
+                vm.projectRoot(),
+                "/test/data/fraud-proof-evasion-replayed-valid-proof/kzg_sidecar.json"
             )
         );
-    }
+        bytes32[] memory blobHashes = vm.parseJsonBytes32Array(sidecarJson, ".versioned_hashes");
+        bytes memory sidecars = vm.parseJsonBytes(sidecarJson, ".sidecars");
 
-    function _postBatch(
-        address producer,
-        uint32 channelId,
-        uint32 keyId,
-        bytes32 txTreeRoot,
-        bytes memory proofBytes,
-        bytes32 stateRoot
-    ) internal returns (uint256 submissionId) {
+        vm.blobhashes(blobHashes);
+        vm.deal(poster, 10 ether);
+        bytes32 finalStateRoot = vm.parseJsonBytes32(lifecycleJson, ".final_state_root");
+        bytes32 proofHash = vm.parseJsonBytes32(lifecycleJson, ".proof_hash");
+        uint32 proofLength = uint32(vm.parseJsonUint(lifecycleJson, ".proof_length"));
+
+        _registerChannel();
+        _postRound(0, proofHash, proofLength, finalStateRoot);
+        _depositFromFixture();
+        _postRound(1, proofHash, proofLength, finalStateRoot);
+        uint256 finalSubId = _postRound(2, proofHash, proofLength, finalStateRoot);
+
+        // Real KZG attestation for the honest submission before finalizing.
+        rollup.attestProofData(finalSubId, vproof, sidecars);
+        assertTrue(
+            rollup.finalize(finalSubId, finalStateRoot, _parseVpis(), vproof),
+            "honest finalize failed (real validity MLE + real KZG)"
+        );
+
+        uint64 finalizedBn = rollup.latestFinalizedBlockNumber();
+        bytes32 finalizedRoot = rollup.latestFinalizedStateRoot();
+        assertEq(finalizedBn, 3, "honest 3-block lifecycle finalized");
+
+        // 2. Malicious authorized producer posts an unprovable signed sub-block (block 4, bogus
+        //    txTreeRoot, no N-of-N Falcon signature), arbitrary bogus stateRoot, and REPLAYS the
+        //    real prior valid proof `vproof` in the EIP-4844 blob.
         IntmaxRollup.SubBlock[] memory batch = new IntmaxRollup.SubBlock[](1);
         uint32[] memory keyIds = new uint32[](1);
-        keyIds[0] = keyId;
+        keyIds[0] = 1; // non-zero signer -> unprovable without N-of-N Falcon sig
         batch[0] = IntmaxRollup.SubBlock({
-            channelId: channelId,
+            channelId: 1,
             timestamp: uint64(block.timestamp),
-            txTreeRoot: txTreeRoot,
+            txTreeRoot: keccak256("forged_tx_tree_root"),
             keyIds: keyIds
         });
 
-        submissionId = rollup.nextSubmissionId();
+        bytes32 bogusRoot = keccak256("unprovable_bogus_root");
+        uint256 maliciousSubId = rollup.nextSubmissionId();
         bytes32 pin = rollup.pendingChainsPin();
         uint64 headBn = rollup.blockNumber();
         bytes32 headHash = rollup.blockHashChain();
 
-        vm.prank(producer);
+        vm.blobhashes(blobHashes);
+        vm.prank(maliciousProducer);
         rollup.postBlockAndSubmitGuarded{value: BASE_STAKE + POST_STAKE}(
             batch,
-            keccak256(proofBytes),
-            uint32(proofBytes.length),
-            stateRoot,
+            keccak256(vproof),
+            uint32(vproof.length),
+            bogusRoot,
             pin,
             headBn,
             headHash
         );
 
-        rollup.attestProofData(submissionId, proofBytes, "");
-    }
-
-    function test_maliciousProducerEvadesFraudProofByReplayingPriorValidProof() public {
-        // 1. Honest producer posts and finalizes submission 0 (block 1).
-        bytes32 root0 = keccak256("finalized_root_1");
-        IntmaxRollup.SubBlock[] memory batch0 = new IntmaxRollup.SubBlock[](1);
-        uint32[] memory emptyKeys = new uint32[](0);
-        batch0[0] = IntmaxRollup.SubBlock({
-            channelId: 1,
-            timestamp: 100,
-            txTreeRoot: bytes32(0),
-            keyIds: emptyKeys
-        });
-
-        bytes32 blockHash1 = keccak256(
-            abi.encodePacked(bytes32(0), uint32(1), uint64(100), bytes32(0), bytes32(0), bytes32(0))
-        );
-        IntmaxRollup.ValidityPublicInputs memory pis0 = IntmaxRollup.ValidityPublicInputs({
-            initialBlockNumber: 0,
-            initialBlockChain: bytes32(0),
-            initialExtCommitment: rollup.latestFinalizedStateRoot(),
-            finalBlockNumber: 1,
-            finalBlockChain: blockHash1,
-            finalExtCommitment: root0,
-            prover: honestProducer
-        });
-        bytes memory validProof0 = _piLimbs(_computePIHash(pis0));
-
-        bytes32 pin0 = rollup.pendingChainsPin();
-        vm.prank(honestProducer);
-        rollup.postBlockAndSubmitGuarded{value: BASE_STAKE + POST_STAKE}(
-            batch0,
-            keccak256(validProof0),
-            uint32(validProof0.length),
-            root0,
-            pin0,
-            0,
-            bytes32(0)
-        );
-        rollup.attestProofData(0, validProof0, "");
-        assertTrue(rollup.finalize(0, root0, pis0, validProof0), "submission 0 finalizes");
-        assertEq(rollup.latestFinalizedBlockNumber(), 1);
-        assertEq(rollup.latestFinalizedStateRoot(), root0);
-
-        // 2. Malicious authorized producer posts submission 1 (block 2) with an unprovable
-        //    signed sub-block (bogus txTreeRoot, no N-of-N Falcon signature), arbitrary stateRoot,
-        //    and REPLAYS `validProof0` as the blob payload.
-        bytes32 bogusRoot = keccak256("unprovable_bogus_root");
-        uint256 sub1 = _postBatch(
-            maliciousProducer,
-            1,
-            1, // non-zero signer -> unprovable without N-of-N Falcon sig
-            keccak256("forged_tx_tree_root"),
-            validProof0, // REPLAYED VALID PROOF FROM SUBMISSION 0
-            bogusRoot
-        );
-        assertEq(sub1, 1);
+        // Real KZG attestation against unmodified BlobKZGVerifierExt (calls EIP-4844 0x0a precompile).
+        rollup.attestProofData(maliciousSubId, vproof, sidecars);
 
         (uint96 bondBefore, uint48 postedBefore, uint48 releasedBefore) = rollup.bonds(maliciousProducer);
         assertEq(bondBefore, BASE_STAKE + POST_STAKE);
         assertEq(postedBefore, 1);
         assertEq(releasedBefore, 0);
 
-        // 3. Submission 1 CANNOT be finalized (even with matching block-2 PIs).
-        IntmaxRollup.ValidityPublicInputs memory pis1 = IntmaxRollup.ValidityPublicInputs({
-            initialBlockNumber: 1,
-            initialBlockChain: rollup.blockHashChainAt(1),
-            initialExtCommitment: root0,
-            finalBlockNumber: 2,
-            finalBlockChain: rollup.blockHashChainAt(2),
+        // 3. The malicious submission CANNOT finalize with `vproof` (PIs belong to blocks 0..3).
+        IntmaxRollup.ValidityPublicInputs memory pisMalicious = IntmaxRollup.ValidityPublicInputs({
+            initialBlockNumber: finalizedBn,
+            initialBlockChain: rollup.blockHashChainAt(finalizedBn),
+            initialExtCommitment: finalizedRoot,
+            finalBlockNumber: finalizedBn + 1,
+            finalBlockChain: rollup.blockHashChainAt(finalizedBn + 1),
             finalExtCommitment: bogusRoot,
             prover: maliciousProducer
         });
-        assertFalse(rollup.finalize(1, bogusRoot, pis1, validProof0), "submission 1 cannot finalize");
+        assertFalse(
+            rollup.finalize(maliciousSubId, bogusRoot, pisMalicious, vproof),
+            "malicious submission cannot finalize with replayed proof"
+        );
 
-        // 4. Challenger attempts `fraudProof(1, ...)` with validProof0 before the 3,600-block timeout.
-        //    Because `validProof0` passes `core.verifyCompactWithConfig` and returns
-        //    `ENCODED_PI_MISMATCH` (4), `_verifyFraud` returns `false` — NO CONVICTION!
+        // 4. Challenger submits `fraudProof` with the attested `vproof` before the 3,600-block
+        //    timeout. Real `PinnedMleVerifierV2.fraudVerdictCompact` verifies `vproof` in full
+        //    and returns `ENCODED_PI_MISMATCH` (4), so `_verifyFraud` returns `false` — NO CONVICTION!
         vm.prank(challenger);
-        bool convicted = rollup.fraudProof(1, bogusRoot, pis1, validProof0);
-        assertFalse(convicted, "fraudProof fails to convict replayed valid proof");
-        assertEq(rollup.nextSubmissionId(), 2, "malicious submission remains stuck on-chain");
+        bool convicted = rollup.fraudProof(maliciousSubId, bogusRoot, pisMalicious, vproof);
+        assertFalse(convicted, "real PinnedMleVerifierV2 returns ENCODED_PI_MISMATCH -> no conviction");
+        assertEq(rollup.nextSubmissionId(), maliciousSubId + 1, "malicious submission remains stuck on-chain");
         assertEq(rollup.pendingWithdrawals(challenger), 0, "no reporter reward");
         assertEq(rollup.pendingWithdrawals(fraudTreasury), 0, "no treasury forfeiture");
 
-        // 5. Rollup remains stuck for 3,600 L1 blocks (~12 hours). Only timeout removal can clear it,
-        //    and timeout removal forfeits ZERO bond!
+        // 5. Rollup remains stuck for 3,600 L1 blocks (~12 hours). Only timeout removal clears it,
+        //    forfeiting ZERO bond.
         vm.roll(block.number + FINALIZE_DEADLINE_BLOCKS + 1);
         vm.prank(challenger);
-        bool removedByTimeout = rollup.fraudProof(1, bytes32(0), pis1, "");
+        bool removedByTimeout = rollup.fraudProof(maliciousSubId, bytes32(0), pisMalicious, "");
         assertTrue(removedByTimeout, "removed only after 3,600-block timeout");
-        assertEq(rollup.nextSubmissionId(), 1);
+        assertEq(rollup.nextSubmissionId(), maliciousSubId);
 
-        // 6. Malicious producer's ENTIRE bond is untouched and 100% withdrawable (zero slashing),
-        //    allowing indefinite 12-hour stall cycles at zero bond loss.
+        // 6. Malicious producer recovers 100% of its bond with zero slashing.
         (uint96 bondAfter, uint48 postedAfter, uint48 releasedAfter) = rollup.bonds(maliciousProducer);
         assertEq(bondAfter, BASE_STAKE + POST_STAKE, "zero bond forfeited");
         assertEq(postedAfter, 0);

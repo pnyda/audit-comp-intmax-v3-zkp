@@ -3,25 +3,19 @@ pragma solidity ^0.8.24;
 
 import {Test} from "forge-std/Test.sol";
 import {IntmaxRollup} from "../src/IntmaxRollup.sol";
+import {BlobKZGVerifierExt} from "../src/BlobKZGVerifier.sol";
 import {CloseFundingMaterializer} from "../src/CloseFundingMaterializer.sol";
+import {
+    ChannelSettlementManager,
+    IChannelRegistry,
+    IChannelSettlementVerifier
+} from "../src/ChannelSettlementManager.sol";
+import {ChannelSettlementVerifier} from "../src/ChannelSettlementVerifier.sol";
 import {IPinnedMleVerifierV2} from "../src/IPinnedMleVerifierV2.sol";
-import {MockPinnedMleVerifierV2} from "./helpers/MockPinnedMleVerifierV2.sol";
+import {PinnedMleVerifierV2} from "@mle/PinnedMleVerifierV2.sol";
+import {FixtureLib} from "../script/FixtureLib.sol";
 
-/// @notice Minimal real-interface manager stub exposing `closeFundingMaterializer()` and
-///         the getters checked by `CloseFundingMaterializer.bindManager`.
-contract DepositFrontrunMinimalManager {
-    address public immutable closeFundingMaterializer;
-    address public immutable registry;
-    bytes4 public immutable channelId;
-
-    constructor(address materializer_, address registry_, bytes4 channelId_) {
-        closeFundingMaterializer = materializer_;
-        registry = registry_;
-        channelId = channelId_;
-    }
-}
-
-/// @notice PoC demonstrating that any unprivileged attacker can front-run
+/// @notice Zero-mock PoC demonstrating that any unprivileged attacker can front-run
 ///         `IntmaxRollup.registerSettlementManager()` with a 1-wei `deposit()`
 ///         to permanently brick exit-materializer installation on a newly deployed rollup.
 contract L1DepositFrontrunBricksMaterializerTest is Test {
@@ -31,37 +25,41 @@ contract L1DepositFrontrunBricksMaterializerTest is Test {
 
     IntmaxRollup internal rollup;
     CloseFundingMaterializer internal materializer;
-    DepositFrontrunMinimalManager internal manager;
+    ChannelSettlementVerifier internal settlementVerifier;
+    ChannelSettlementManager internal manager;
+
+    function _deployAdapter(string memory relPath) internal returns (IPinnedMleVerifierV2) {
+        string memory json = vm.readFile(string.concat(vm.projectRoot(), "/test/data/", relPath));
+        (, PinnedMleVerifierV2 adapter) = FixtureLib.deployPinnedMleV2(json);
+        return IPinnedMleVerifierV2(address(adapter));
+    }
 
     function setUp() public {
         vm.deal(attacker, 1 ether);
 
         vm.startPrank(deployer);
-        MockPinnedMleVerifierV2 validityV = new MockPinnedMleVerifierV2(block.chainid);
-        MockPinnedMleVerifierV2 withdrawV = new MockPinnedMleVerifierV2(block.chainid);
-        MockPinnedMleVerifierV2 backingV = new MockPinnedMleVerifierV2(block.chainid);
-        MockPinnedMleVerifierV2 lateInV = new MockPinnedMleVerifierV2(block.chainid);
-        MockPinnedMleVerifierV2 lateDepV = new MockPinnedMleVerifierV2(block.chainid);
+        IPinnedMleVerifierV2 validityV = _deployAdapter("mle_fixture_config.json");
+        IPinnedMleVerifierV2 withdrawV = _deployAdapter("withdrawal_mle_config.json");
+        IPinnedMleVerifierV2 backingV = _deployAdapter("close_asset_backing_mle_config.json");
+        IPinnedMleVerifierV2 lateInV = _deployAdapter("post_close_claim_mle_config.json");
+        IPinnedMleVerifierV2 lateDepV = _deployAdapter("withdrawal_claim_mle_config.json");
+
+        IPinnedMleVerifierV2 closeV = _deployAdapter("close_intent_mle_config.json");
+        IPinnedMleVerifierV2 wClaimV = _deployAdapter("withdrawal_claim_mle_config.json");
+        IPinnedMleVerifierV2 pcClaimV = _deployAdapter("post_close_claim_mle_config.json");
+        IPinnedMleVerifierV2 cancelV = _deployAdapter("cancel_close_mle_config.json");
 
         // Tx 1: Deploy unmodified IntmaxRollup (matches Deploy / DeployWalletSettlement multi-tx flow).
-        rollup = new IntmaxRollup(
-            treasury,
-            IPinnedMleVerifierV2(address(validityV)),
-            IPinnedMleVerifierV2(address(withdrawV)),
-            bytes32(uint256(1)),
-            1 ether,
-            0.1 ether
-        );
+        bytes32 genesis = vm.parseJsonBytes32(FixtureLib.loadBlock(), ".genesis_state_root");
+        rollup = new IntmaxRollup(treasury, validityV, withdrawV, genesis, 1 ether, 0.1 ether);
+        rollup.setKzgVerifier(new BlobKZGVerifierExt());
 
         // Tx 2: Deploy unmodified CloseFundingMaterializer pinning `rollup`.
-        materializer = new CloseFundingMaterializer(
-            rollup,
-            IPinnedMleVerifierV2(address(backingV)),
-            IPinnedMleVerifierV2(address(lateInV)),
-            IPinnedMleVerifierV2(address(lateDepV))
-        );
+        materializer = new CloseFundingMaterializer(rollup, backingV, lateInV, lateDepV);
 
-        // Tx 3: Register channel 1.
+        // Tx 3: Deploy unmodified ChannelSettlementVerifier + register channel 1.
+        settlementVerifier = new ChannelSettlementVerifier(closeV, wClaimV, pcClaimV, cancelV);
+
         bytes32[] memory pkGs = new bytes32[](2);
         pkGs[0] = bytes32(uint256(1));
         pkGs[1] = bytes32(uint256(2));
@@ -76,8 +74,26 @@ contract L1DepositFrontrunBricksMaterializerTest is Test {
         recips[1] = makeAddr("member1");
         rollup.registerChannel(1, 0, 0, pkGs, pkBs, regevs, recips);
 
-        // Tx 4: Deploy manager stub pointing at `materializer` and `rollup`.
-        manager = new DepositFrontrunMinimalManager(address(materializer), address(rollup), bytes4(uint32(1)));
+        // Tx 4: Deploy unmodified ChannelSettlementManager pointing at `materializer` and `rollup`.
+        ChannelSettlementManager.MemberBinding[] memory bindings =
+            new ChannelSettlementManager.MemberBinding[](2);
+        bindings[0] = ChannelSettlementManager.MemberBinding({pkG: pkGs[0], recipient: recips[0]});
+        bindings[1] = ChannelSettlementManager.MemberBinding({pkG: pkGs[1], recipient: recips[1]});
+
+        manager = new ChannelSettlementManager(
+            bytes4(uint32(1)),
+            0,
+            pkGs[0],
+            0,
+            bytes32(uint256(1)),
+            1 days,
+            0.1 ether,
+            0,
+            IChannelSettlementVerifier(address(settlementVerifier)),
+            IChannelRegistry(address(rollup)),
+            address(materializer),
+            bindings
+        );
         vm.stopPrank();
     }
 
