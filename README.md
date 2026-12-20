@@ -46,6 +46,10 @@ Some vulnerabilities in the verifier require a modified prover to trigger. In th
 
 A PoC written in Solidity must attack the unmodified L1 contracts, not mocks. However, it's fine to mock contracts that are not the target of the attack.
 
+If a PoC is written in Solidity, add a relative symlink from `examples/<name>/<name>.t.sol` to `contracts/test/<name>.t.sol`.
+
+All fixtures needed for an attack must be generated programatically. Include in `examples/<name>` the code to generate fixtures.
+
 ## Rust compiler cache (Kache)
 
 Cargo uses [Kache](https://github.com/kunobi-ninja/kache) through
