@@ -20,6 +20,16 @@ use tracing::{info_span, instrument};
 use crate::verifier::FriError;
 use crate::{FriParameters, FriProof, TwoAdicFriPcs};
 
+/// PoC prover-only hook: overrides per-chunk `rand_point` width in `get_quotient_ldes` and
+/// `open_with_preprocessing` (round `QUOTIENT_IDX`). NEVER read by `verify()`.
+#[cfg(feature = "poc-qc-rand-lens")]
+static POC_QC_RAND_LENS: Mutex<Option<Vec<usize>>> = Mutex::new(None);
+
+#[cfg(feature = "poc-qc-rand-lens")]
+pub fn set_poc_qc_rand_lens(lens: Option<Vec<usize>>) {
+    *POC_QC_RAND_LENS.lock() = lens;
+}
+
 /// A hiding FRI PCS. Both MMCSs must also be hiding; this is not enforced at compile time so it's
 /// the user's responsibility to configure.
 #[derive(Debug)]
@@ -241,7 +251,32 @@ where
                     lde_evals.values[i] += random_eval.values[i];
                 }
 
-                lde_evals.bit_reverse_rows().to_row_major_matrix()
+                #[cfg(feature = "poc-qc-rand-lens")]
+                let mat = {
+                    let mut mat = lde_evals.bit_reverse_rows().to_row_major_matrix();
+                    if let Some(lens) = POC_QC_RAND_LENS.lock().as_ref() {
+                        if let Some(&rl) = lens.get(i) {
+                            let base_w = mat.width() - self.num_random_codewords;
+                            let target_w = base_w + rl;
+                            let height = mat.height();
+                            let old_w = mat.width();
+                            let mut new_vals = Vec::with_capacity(height * target_w);
+                            for r in 0..height {
+                                let row = &mat.values[r * old_w..(r + 1) * old_w];
+                                let keep = core::cmp::min(old_w, target_w);
+                                new_vals.extend_from_slice(&row[..keep]);
+                                for extra in keep..target_w {
+                                    new_vals.push(Val::from_usize(1000 + extra));
+                                }
+                            }
+                            mat = RowMajorMatrix::new(new_vals, target_w);
+                        }
+                    }
+                    mat
+                };
+                #[cfg(not(feature = "poc-qc-rand-lens"))]
+                let mat = lde_evals.bit_reverse_rows().to_row_major_matrix();
+                mat
             })
             .collect()
     }
@@ -320,22 +355,42 @@ where
                 .open_with_preprocessing(rounds, challenger, is_preprocessing);
         // inner_opened_values includes opened values for the random codewords. Those should be
         // hidden from our caller, so we split them off and store them in the proof.
+        #[cfg(feature = "poc-qc-rand-lens")]
+        let qc_rand_lens = POC_QC_RAND_LENS.lock().clone();
         let opened_values_rand = inner_opened_values
             .iter_mut()
             .enumerate()
             .map(|(idx, opened_values_for_round)| {
                 opened_values_for_round
                     .iter_mut()
-                    .map(|opened_values_for_mat| {
+                    .enumerate()
+                    .map(|(_mat_idx, opened_values_for_mat)| {
                         opened_values_for_mat
                             .iter_mut()
                             .map(|opened_values_for_point| {
-                                let num_random_codewords =
-                                    if is_preprocessing && idx == <Self as Pcs<Challenge, Challenger>>::PREPROCESSED_TRACE_IDX {
-                                        0
-                                    } else {
+                                let num_random_codewords = if is_preprocessing
+                                    && idx
+                                        == <Self as Pcs<Challenge, Challenger>>::PREPROCESSED_TRACE_IDX
+                                {
+                                    0
+                                } else {
+                                    #[cfg(feature = "poc-qc-rand-lens")]
+                                    {
+                                        if idx == <Self as Pcs<Challenge, Challenger>>::QUOTIENT_IDX
+                                        {
+                                            qc_rand_lens
+                                                .as_ref()
+                                                .and_then(|l| l.get(_mat_idx).copied())
+                                                .unwrap_or(self.num_random_codewords)
+                                        } else {
+                                            self.num_random_codewords
+                                        }
+                                    }
+                                    #[cfg(not(feature = "poc-qc-rand-lens"))]
+                                    {
                                         self.num_random_codewords
-                                    };
+                                    }
+                                };
                                 let split = opened_values_for_point.len() - num_random_codewords;
                                 opened_values_for_point.drain(split..).collect()
                             })

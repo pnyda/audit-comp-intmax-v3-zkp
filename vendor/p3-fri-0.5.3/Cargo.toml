@@ -38,6 +38,9 @@ resolver = "2"
 name = "p3_fri"
 path = "src/lib.rs"
 
+[features]
+poc-qc-rand-lens = []
+
 [[test]]
 name = "fri"
 path = "tests/fri.rs"

@@ -153,3 +153,5 @@ pub use regev::{
     EncryptionWitness, PublicKey, SecretKey,
 };
 pub use transfer::{prove_transfers, verify_transfers, Transfer, TransferWitness};
+#[cfg(feature = "poc-qc-rand-lens")]
+pub use p3_fri::set_poc_qc_rand_lens;

@@ -225,6 +225,9 @@ cancel-close-fixture-bin = []
 # The historical fixture alone may import the submodule's quarantined v1 APIs.
 # Never enable this feature in a production build.
 deprecated-msu = ["plonky2_mle/legacy-conformance"]
+# Prover-only PoC hook for `examples/plonky3-hiding-fri-quotient-repartition`.
+# Strictly off by default; compiles out completely when not enabled. Never modifies `verify()`.
+poc-p3-qc-rand-lens = ["regev_plonky3/poc-qc-rand-lens"]
 
 [dev-dependencies]
 criterion = { version = "0.5", default-features = false }
@@ -259,6 +262,11 @@ required-features = ["cancel-close-fixture-bin"]
 name = "generate_member_set_update_fixture"
 path = "src/deprecated/member_set_update/generate_fixture.rs"
 required-features = ["deprecated-msu"]
+
+[[example]]
+name = "plonky3-hiding-fri-quotient-repartition"
+path = "examples/plonky3-hiding-fri-quotient-repartition/main.rs"
+required-features = ["poc-p3-qc-rand-lens"]
 
 [[bench]]
 name = "proof_bench"

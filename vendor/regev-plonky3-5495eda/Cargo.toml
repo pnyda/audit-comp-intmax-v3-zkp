@@ -42,6 +42,7 @@ js-sys = "0.3"
 [features]
 default = ["parallel"]
 parallel = ["dep:rayon", "p3-maybe-rayon/parallel"]
+poc-qc-rand-lens = ["p3-fri/poc-qc-rand-lens"]
 
 # Vendored into intmax3-zkp (parent `exclude = ["vendor"]`): stand alone for `cargo test` here.
 [workspace]
