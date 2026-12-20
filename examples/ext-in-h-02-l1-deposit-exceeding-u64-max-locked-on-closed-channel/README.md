@@ -1,6 +1,6 @@
 # Severity
 
-High
+Medium
 
 # Kind of Vulnerability
 
@@ -21,20 +21,24 @@ There is an end-to-end integer-width mismatch between the L1 deposit escrow and 
 1. **Unbounded `uint256` deposit acceptance (`contracts/src/IntmaxRollup.sol:1266-1320`).** `IntmaxRollup.deposit(bytes32 recipient, uint32 tokenIndex, uint256 amount, bytes32 auxData)` accepts any `uint256` `amount` for both native ETH (`tokenIndex == ETH_TOKEN_INDEX`, lines 1278–1280, `totalEscrowed += amount`) and registered ERC-20 tokens (`escrowedByToken[tokenIndex] += amount`, line 1303). It does not enforce `amount <= type(uint64).max` or `amount > 0`.
 
 2. **Permanent lock on the sole closed-channel refund lane (`contracts/src/CloseFundingMaterializer.sol:535-573`).** When a channel closes without importing a deposit, the only recovery path is `CloseFundingMaterializer.claimLateDeposit`. Although `LateDepositCircuit` (`src/circuits/channel/late_deposit_circuit.rs:67-69, 167`) exposes all eight `u32` limbs of the full `U256` `deposit.amount` at public inputs `pi[40..48]` and `IntmaxRollup.creditChannelExit(address manager, uint32 tokenIndex, uint256 amount)` (`contracts/src/IntmaxRollup.sol:862-869`) already accepts `uint256`, `claimLateDeposit` unconditionally reverts with `InvalidLateDeposit()` whenever any upper limb `pi[40..46]` is non-zero (`contracts/src/CloseFundingMaterializer.sol:559-562`):
+
 ```solidity
 for (uint256 i = 40; i < 46; ++i) {
     if (pi[i] != 0) revert InvalidLateDeposit();
 }
 uint64 amount = uint64((pi[46] << 32) | pi[47]);
 ```
-   The `LateDepositClaimed` event (`contracts/src/CloseFundingMaterializer.sol:212-213`) also narrows `amount` to `uint64`. In `IntmaxRollup`, escrow is debited only in `_creditNativeEscrow` and `_creditTokenEscrow` (`contracts/src/IntmaxRollup.sol:871-879`) via `creditChannelExit`, `withdrawNative` (line 1820), or `withdrawERC20` (line 1856). A closed channel cannot submit new withdrawal burns, and `IntmaxRollup` exposes no deposit cancellation or emergency rescue function, so any unimported deposit above `type(uint64).max` remains permanently frozen in escrow.
+
+The `LateDepositClaimed` event (`contracts/src/CloseFundingMaterializer.sol:212-213`) also narrows `amount` to `uint64`. In `IntmaxRollup`, escrow is debited only in `_creditNativeEscrow` and `_creditTokenEscrow` (`contracts/src/IntmaxRollup.sol:871-879`) via `creditChannelExit`, `withdrawNative` (line 1820), or `withdrawERC20` (line 1856). A closed channel cannot submit new withdrawal burns, and `IntmaxRollup` exposes no deposit cancellation or emergency rescue function, so any unimported deposit above `type(uint64).max` remains permanently frozen in escrow.
 
 3. **Open-channel refusal and silent `mod 2^64` truncation.** The production co-signer CLI importer refuses any deposit exceeding `u64::MAX` (`src/bin/channel_member.rs:18845-18846`, calling `abi_word_u64` defined at lines 18675–18683, which calls `die(...)` if any of the upper 48 hex nibbles is non-zero), so the deposit cannot be imported even while the channel is still open. In addition, direct callers of `wallet_core::build_l1_deposit_import` (`src/wallet_core.rs:5059-5073`) and `wallet_core::verify_l1_deposit_import_transition` (`src/wallet_core.rs:5278-5293`) compute:
+
 ```rust
 let amount = deposit.amount.to_u32_vec();
 let amount_u64 = (amount[BYTES32_LEN - 2] as u64) << 32 | amount[BYTES32_LEN - 1] as u64;
 ```
-   without checking that the upper six `u32` limbs (`amount[..BYTES32_LEN - 2]`) are zero, silently truncating `deposit.amount mod 2^64`. Meanwhile `ReceiveDepositCircuit` (`src/circuits/balance/receive_deposit_circuit.rs:212-217`) enforces `update_private_state.amount == deposit.amount` over the full `U256`, which desynchronizes `channel_fund` from the asset tree and breaks `CloseAssetBackingCircuit`.
+
+without checking that the upper six `u32` limbs (`amount[..BYTES32_LEN - 2]`) are zero, silently truncating `deposit.amount mod 2^64`. Meanwhile `ReceiveDepositCircuit` (`src/circuits/balance/receive_deposit_circuit.rs:212-217`) enforces `update_private_state.amount == deposit.amount` over the full `U256`, which desynchronizes `channel_fund` from the asset tree and breaks `CloseAssetBackingCircuit`.
 
 # Exploit
 

@@ -8,9 +8,9 @@ DoS
 
 # User story
 
-When participants in a payment channel exchange a proposed balance update, each participant's wallet or signing service checks the update before agreeing to sign it. If the update is corrupted or invalid, the verifier is supposed to politely reject it with an error message and carry on.
+When a user's wallet or co-signing tool checks a proposed balance update from someone else, it is supposed to reject corrupted data with a normal error message and keep working.
 
-Instead, a participant or intermediary can alter a single number in the proposed encrypted balance table. Because the verifier tries to compute the update's fingerprint before checking whether those encrypted numbers are properly formed, it crashes outright instead of returning an error. In a compiled native release binary, that crash immediately aborts the process; in a browser wallet session that runs co-signing, it traps the WebAssembly module and kills the active session until the user reloads the page. Even if the sender's own transaction authorization is genuine and untouched, an intermediary can still tamper with the proposed next balance state and trigger the crash on demand.
+Because of this bug, a participant or intermediary can alter a single number in the proposed update and cause the checker to crash outright instead of rejecting it cleanly. In a browser wallet session, the user has to reload the page to continue; in the command-line signing tool, the process aborts instead of exiting with a normal error (for relay requests, only that request fails). No funds are stolen or permanently frozen, but callers cannot safely handle malformed updates as expected.
 
 # Eligibility
 

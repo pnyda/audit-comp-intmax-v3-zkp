@@ -85,6 +85,7 @@ Any unprivileged Ethereum account—requiring no keys, channel membership, or pr
    ```
 
    This executes `totalEscrowed += amount` at `contracts/src/IntmaxRollup.sol:1280`, setting `totalEscrowed` to `1` while leaving `_channelExitMaterializer` at `address(0)`. In the Foundry PoC trace, this `deposit()` call frame uses `197,584` gas (excluding standalone transaction base and calldata gas).
+
 3. When the deployer subsequently calls `rollup.registerSettlementManager(address(manager))` for any real manager returning a nonzero `closeFundingMaterializer()`, `contracts/src/IntmaxRollup.sol:823` evaluates `totalEscrowed != 0` and reverts with `InvalidChannelExitManager()`.
 4. Because `bytes32(0)` is unspendable, no valid `WithdrawalCircuit` proof can debit the 1 wei via `withdrawNative`, and `creditChannelExit` cannot run while `_channelExitMaterializer == address(0)`. `totalEscrowed` can never return to `0`, so `_channelExitMaterializer` remains permanently unset and no real `ChannelSettlementManager` can ever bind to this `IntmaxRollup`.
 5. The deployer must abandon and redeploy `IntmaxRollup`, `CloseFundingMaterializer`, and `ChannelSettlementManager`. Because the attacker's cost is only 1 wei plus transaction gas, the attack is repeatable against every subsequent non-atomic deployment attempt.

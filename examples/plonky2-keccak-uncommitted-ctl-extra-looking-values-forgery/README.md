@@ -50,7 +50,7 @@ This affects every circuit using `BuilderKeccak256::keccak256()`, including `Wit
 
 # Exploit
 
-Any unprivileged attacker with zero starting balance, no private keys, no co-signer collusion, and no channel membership can run the attack on standard CPU hardware with success probability `1 - O(2^-64)` per attempt (requiring only that the two Goldilocks challenges satisfy $\beta_0, \beta_1 \neq 0$ and $\beta_0 \neq \beta_1$). For the L1 withdrawal drain, the only on-chain prerequisite is that at least one finalized state root exists in `IntmaxRollup.isFinalizedStateRoot` and the rollup holds ETH or ERC-20 deposits.
+Any unprivileged attacker with zero starting balance, no private keys, no co-signer collusion, and no channel membership can run the attack on standard CPU hardware with success probability roughly `1 - 3 * 2^-64` per attempt (requiring only that the two Goldilocks challenges satisfy $\beta_0, \beta_1 \neq 0$ and $\beta_0 \neq \beta_1$). For the L1 withdrawal drain, the only on-chain prerequisite is that at least one finalized state root exists in `IntmaxRollup.isFinalizedStateRoot` and the rollup holds ETH or ERC-20 deposits.
 
 **Core Forgery Steps:**
 

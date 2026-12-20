@@ -1,6 +1,6 @@
 # Severity
 
-High
+Medium
 
 # Kind of Vulnerability
 
@@ -12,7 +12,7 @@ INTMAX3 relies on allow-listed block producers to group user activity into batch
 
 Because the rollup contract does not check whether the posted blob data actually follows the expected format—or even whether it is small enough to verify in a single Ethereum transaction—a dishonest producer can attach malformed, extra, or oversized blob data to a batch. No one can ever complete the required verification step for that batch, which means nobody can finalize it and nobody can prove it fraudulent either.
 
-For everyday users, finalization grinds to a halt for roughly 12 hours per cycle—and more than 24 hours with just two back-to-back cycles—freezing withdrawals of funds moved since the last finalized state as well as channel closes and refunds waiting on newer finalized blocks. Honest batches stacked behind the bad batch are rolled back along with it. When the 12-hour timer expires, the stuck batch is cleared without penalty, and the producer recovers 100% of its security deposit and can immediately stall the network again.
+This creates a situation where a malicious block producer who was supposed to be slashed can't be slashed.
 
 # Eligibility
 
@@ -57,9 +57,9 @@ Note that this issue is distinct from the valid-proof replay (`MLE_PI_MISMATCH`)
 
 1. **Build an unprovable batch:** Assemble a batch containing at least one invalid/unprovable sub-block (e.g., a bogus `txTreeRoot`, optionally carrying a nonzero `keyId` for a targeted channel if `exitMaterializer != address(0)`) and an arbitrary `stateRoot`.
 2. **Post an unattestable blob layout:** Send a type-3 blob transaction calling `postBlockAndSubmitGuarded` (`contracts/src/IntmaxRollup.sol:1036-1049`; the PoC uses the local devnet-only `postBlockAndSubmit` at `contracts/src/IntmaxRollup.sol:1017-1029`, restricted to chain id `31337`) with `{value: baseStake + postStake}` on the first cycle and any of the four layouts above:
-   - *Extra blob:* Blob 0 is the canonical `SimpleCoder` encoding of a short payload `P` (e.g., `"abc\n"`), and blob 1 is any non-zero blob hash `h1`. `_postedBlobMetadata` stores a commitment binding `(h0, h1, 2)`.
-   - *Non-canonical single blob or random blob:* Blob 0 violates the `SimpleCoder` header, `0x00` top-byte, or zero-tail rules.
-   - *Oversize canonical two-blob payload:* Two canonical blobs encoding a `TWO_BLOB_CAPACITY` (253,921-byte) payload whose single-transaction attestation exceeds EIP-7825's 16,777,216 gas cap.
+   - _Extra blob:_ Blob 0 is the canonical `SimpleCoder` encoding of a short payload `P` (e.g., `"abc\n"`), and blob 1 is any non-zero blob hash `h1`. `_postedBlobMetadata` stores a commitment binding `(h0, h1, 2)`.
+   - _Non-canonical single blob or random blob:_ Blob 0 violates the `SimpleCoder` header, `0x00` top-byte, or zero-tail rules.
+   - _Oversize canonical two-blob payload:_ Two canonical blobs encoding a `TWO_BLOB_CAPACITY` (253,921-byte) payload whose single-transaction attestation exceeds EIP-7825's 16,777,216 gas cap.
 3. **Finalization and conviction both stall:**
    - For the extra-blob layout, calling `attestProofData(id, P, sidecars)` reverts with `SubmissionCommitmentMismatch` (`contracts/src/BlobKZGVerifier.sol:192`) even against the real EIP-4844 `0x0a` precompile. No other `proofBytes` can reopen `(h0, h1, 2)` because blob 0's length header commits to a one-blob length.
    - For the oversize canonical layout, calling `attestProofData` fails inside EIP-7825's execution budget (`16,777,216 - 4,087,732 = 12,689,484` gas < `14,810,342` required execution gas even with a free `0x0a` precompile).

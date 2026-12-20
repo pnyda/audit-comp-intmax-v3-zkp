@@ -8,6 +8,8 @@ Zero-Knowledge
 
 # User story
 
+**Key-Recovery Attack!!!!!**
+
 Whenever a user sends a single transfer inside a channel or between channels, their wallet publishes a zero-knowledge proof intended to prove they authorized the transfer without revealing their secret signing key. Because that proof is far too small for the security parameters used to verify it, it does not actually hide the key. Anyone who sees just one transfer proof—such as a relay, network observer, or any other channel member—can mathematically recover the user's entire secret key in a fraction of a second and impersonate that user permanently.
 
 For a delegate who initiates a partial withdrawal (burn) to Ethereum L1, the consequences are immediate loss of funds: an attacker who previously saw one transfer from that delegate can intercept the unsigned burn request before co-signers approve it, swap the destination Ethereum address to their own, forge a valid authorization proof with the stolen key, collect honest co-signatures, and withdraw 100% of the user's burned funds on L1. The stolen key also lets an attacker re-sign previously dropped or expired channel transfers and force co-signers to execute them.

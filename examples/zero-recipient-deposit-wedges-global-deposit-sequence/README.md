@@ -37,6 +37,7 @@ A hard admission mismatch exists between L1 and the block producer:
    `inspect_l1_deposit_journal_only` explicitly documents that every deposit, "whatever its recipient," must be journaled "or every later deposit stalls" (`src/bin/channel_member.rs:18873-18878`). It decodes `recipient` via `Bytes32::from_hex` (`src/bin/channel_member.rs:18972-18980`; `src/ethereum_types/u32limb_trait.rs:97-101`), which accepts an all-zero 32-byte word unchanged.
 
 3. **The block producer unconditionally rejects a zero recipient and cannot skip indices (`src/block_producer.rs:366-381`):**
+
    ```rust
    pub fn produce_deposit_block(
        &mut self,
@@ -55,6 +56,7 @@ A hard admission mismatch exists between L1 and the block producer:
            )));
        }
    ```
+
    `BlockProducerService::post_deposit` (`src/block_producer_service.rs:1016-1034`) delegates through `apply_and_persist` (`src/block_producer_service.rs:1693-1716`) and `apply_action` (`src/block_producer_service.rs:1804-1806`) to `produce_deposit_block`. When it returns an error, `apply_and_persist` leaves disk and memory state unchanged, and the daemon loop (`src/bin/block_producer_service.rs:389-412`) emits an error response and keeps running with `nextDepositIndex` frozen at the poisoned index.
 
 4. **The deposit sequencer persists and retries the poisoned index indefinitely (`api/lib/deposit-sequencer.js:166-174, 225-262, 267-300`):**

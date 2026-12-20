@@ -1,6 +1,6 @@
 # Severity
 
-High
+Medium
 
 # Kind of Vulnerability
 
@@ -10,9 +10,7 @@ Liveness
 
 INTMAX3 requires block producers to put up a security deposit before posting new rollup batches to Ethereum. If a producer posts a bad batch that cannot be finalized, anyone is supposed to be able to submit a fraud challenge, clear the bad batch immediately, and slash the producer's deposit so misbehavior is unprofitable and the network keeps moving.
 
-Instead, a dishonest block producer can attach an old, genuinely valid proof copied from an earlier finalized batch to a brand-new broken batch. When honest watchers try to challenge the broken batch, the Ethereum contract sees that the attached proof is cryptographically valid on its own—even though it belongs to a completely different past batch—and refuses to convict the producer.
-
-For everyday users, this stalls rollup finalization, halts withdrawals that depend on newly finalized blocks, and blocks deposit imports and channel closes for roughly 12 hours at a time. Worse, once that 12-hour waiting period expires, the stuck batch is cleared with zero penalty, allowing the producer to withdraw 100% of its deposit or immediately repeat the attack for 24 hours or longer until administrators manually revoke its key.
+Instead, a dishonest block producer can attach an old, genuinely valid proof copied from an earlier finalized batch to a brand-new broken batch. When honest watchers try to challenge the broken batch, the Ethereum contract sees that the attached proof is cryptographically valid on its own—even though it belongs to a completely different past batch—and refuses to slash the producer. This bug completely disables the bond-slashing mechanism originally meant to provide economic disincentive for a block producer to be malicious.
 
 # Eligibility
 
@@ -86,6 +84,7 @@ Ran 1 test suite in 2.23ms (1.46ms CPU time): 1 tests passed, 0 failed, 0 skippe
 ```
 
 The test verifies that:
+
 1. Submission `0` finalizes cleanly with `validProof0`.
 2. `maliciousProducer` posts submission `1` with an unprovable signed sub-block (`keyIds = [1]`, forged `txTreeRoot`) and replays `validProof0`.
 3. `finalize(1, ...)` returns `false`.

@@ -1,6 +1,6 @@
 # Severity
 
-Critical
+Medium
 
 # Kind of Vulnerability
 
