@@ -17,25 +17,25 @@ Pick from Completeness/Soundness/Zero-Knowledge/Wallet/API/DoS/XSS/Liveness/Smar
 
 # User story
 
-How does this exploit affect users? Explain it in non-technical terms.
+How does this vulnerability affect users? Explain it in non-technical terms.
 
 # Eligibility
 
-Why is this vulnerability eligible for this audit competition?
+Why is this vulnerability eligible for the audit competition? https://immunefi.com/audit-competition/audit-comp-intmax-v3/
 
-# What
+# Vulnerability
 
 Describe this vulnerability in technical terms.
 
-# When
+# Exploit
 
-Describe the condition for this vulnerability to hold.
+Describe how to exploit this vulnerability in technical terms.
 
-# Who
+# Reproduction
 
-Describe who can trigger this vulnerability in realistic situations.
+Describe how to reproduce the exploit locally using the included PoC code.
 
-# Recommendation
+# Fix
 
 Describe how to fix this vulnerability
 ```
