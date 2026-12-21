@@ -389,11 +389,12 @@ fn main() -> anyhow::Result<()> {
         let ch2_initial_balance_proof = ch2_bal.balance_proof.clone();
         let ch2_full_private_state = ch2_bal.full_private_state.clone();
 
-        // Block 1: register ch1; Block 2: register ch2.
+        // Block 1: register ch2 (so ch2's SettlementManager can bind at genesis head 0 before
+        // any blocks or tokens exist, keeping lastPostedBlock[2] == 0); Block 2: register ch1.
         let (member_keys1, member_keys2) = {
             let mut g = bwg.borrow_mut();
-            let k1 = g.add_channel_registration(CHANNEL_SENDER);
             let k2 = g.add_channel_registration(CHANNEL_RECEIVER);
+            let k1 = g.add_channel_registration(CHANNEL_SENDER);
             g.add_registration_block(0)?;
             g.add_registration_block(0)?;
             (k1, k2)

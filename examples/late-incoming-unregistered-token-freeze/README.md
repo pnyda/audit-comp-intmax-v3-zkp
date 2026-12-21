@@ -61,14 +61,19 @@ Step-by-step mechanics:
 
 # Reproduction
 
-The Foundry PoC is at `contracts/test/late-incoming-unregistered-token-freeze.t.sol` (symlinked at `examples/late-incoming-unregistered-token-freeze/late-incoming-unregistered-token-freeze.t.sol`).
+The Foundry PoC is at `contracts/test/late-incoming-unregistered-token-freeze.t.sol` (symlinked at `examples/late-incoming-unregistered-token-freeze/late-incoming-unregistered-token-freeze.t.sol`), backed by the zero-mock fixture generator at `examples/late-incoming-unregistered-token-freeze/main.rs`.
 
-`PoC_LateIncomingUnregisteredTokenFreeze` deploys and exercises the unmodified production `CloseFundingMaterializer` and `ChannelSettlementManager` contracts (mocking only the unrelated rollup ledger `LateReceiptRollup` and MLE verifier adapter `MockPinnedMleVerifierV2`). It:
+`PoC_LateIncomingUnregisteredTokenFreeze` deploys the unmodified production `IntmaxRollup`, `BlobKZGVerifierExt`, `PinnedMleVerifierV2`, `ChannelSettlementVerifier`, `CloseFundingMaterializer`, and `ChannelSettlementManager` contracts with zero mocks. It:
 
-- Closes a channel with `finalizedTokenRegistry = [0, 55]` (`finalizedTokenCount = 2`).
-- Registers `OTHER_TOKEN = 99` on the rollup with `1e30` escrowed ERC-20 balance.
-- Submits a valid 59-limb `LateIncoming` proof for `OTHER_TOKEN = 99` (`pi[55] = 99`) addressed to `alice`, asserts `claimLateIncoming` reverts with `CloseFundingMaterializer.InvalidLateIncoming()`, and confirms `rollup.escrow(OTHER_TOKEN)` remains `1e30`, `manager.lateIncomingFundAmount(OTHER_TOKEN)` remains `0`, and `alice` receives `0`.
-- Contrasts this with an identical proof structure for `TOKEN = 55` (present in `finalizedTokenRegistry`), which succeeds end-to-end through `claimLateIncoming` → `pullChannelTokenFunds` → `claimWithdrawalCredit`.
+- Registers real ERC-20 tokens `TOKEN = 55` and `OTHER_TOKEN = 99` on `IntmaxRollup`, deposits `1,000,000` units of each, finalizes a real 5-block `Validity` MLE proof + KZG sidecar (including a channel-1 → channel-2 inter-channel transfer carrying both tokens), and closes/materializes channel 2 with `finalizedTokenRegistry = [0, 55]` (`finalizedTokenCount = 2`) using real `CloseAssetBacking` and `ChannelClose` MLE proofs.
+- Verifies a real 59-limb `LateIncoming` MLE proof for `OTHER_TOKEN = 99` (`pi[55] = 99`) addressed to `alice`, asserts `claimLateIncoming` reverts with `CloseFundingMaterializer.InvalidLateIncoming()`, and confirms `rollup.escrowedByToken(99)` remains `1,000,000`, `manager.lateIncomingFundAmount(99)` remains `0`, and `otherToken.balanceOf(alice)` remains `0`.
+- Contrasts this with a real 59-limb `LateIncoming` MLE proof for `TOKEN = 55` (present in `finalizedTokenRegistry`), which succeeds end-to-end through `claimLateIncoming` → `pullChannelTokenFunds` → `claimWithdrawalCredit`.
+
+Optionally regenerate the fixtures from the repo root (requires ~33 GiB RAM):
+
+```bash
+cargo run --release --features "close-fixture-bin authenticated-tail-receive" --example late-incoming-unregistered-token-freeze
+```
 
 Run from `contracts/`:
 
@@ -80,10 +85,10 @@ Verified output:
 
 ```text
 Ran 1 test for test/late-incoming-unregistered-token-freeze.t.sol:PoC_LateIncomingUnregisteredTokenFreeze
-[PASS] test_poc_lateIncomingRevertsForRollupRegisteredTokenNotInChannelRegistry() (gas: 858359)
-Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 7.09ms (1.23ms CPU time)
+[PASS] test_poc_lateIncomingRevertsForRollupRegisteredTokenNotInChannelRegistry() (gas: 78327928)
+Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 3.56s (171.05ms CPU time)
 
-Ran 1 test suite in 8.21ms (7.09ms CPU time): 1 tests passed, 0 failed, 0 skipped (1 total tests)
+Ran 1 test suite in 3.56s (3.56s CPU time): 1 tests passed, 0 failed, 0 skipped (1 total tests)
 ```
 
 # Fix

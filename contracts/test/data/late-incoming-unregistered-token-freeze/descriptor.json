@@ -1,0 +1,174 @@
+{
+  "channel_id": 2,
+  "token_index": 55,
+  "other_token_index": 99,
+  "amount": 1000000,
+  "alice": "0x3333002033330020333300203333002033330020",
+  "genesis_state_root": "0x65fab2e06add194475e8e31c05e3765d286956d7297ab88e008e9c223391c70e",
+  "final_state_root": "0x622f956eb4043a3acc8430d32971d47be50b9d52bb676a66b033ca7560bb4452",
+  "registration1": {
+    "channel_id": 1,
+    "bp_member_slot": 0,
+    "member_pk_gs": [
+      "0x67e1c986a577e81db61a1a6aedaddd519996ee5f72208aac4dee9e7138df62f3",
+      "0xb1ad52347638a9c4d6b4f880894f4421d98c472447d8f42d814ea450189e07cc",
+      "0x9974000438b05a40e306da3185c36bd3325566f3e1a9fbc2f7c1a726d307a67a"
+    ],
+    "member_pk_bs": [
+      "0x02bf3df43eee067a5534ccd95953e41a45fc27d9671cc53752ac7aeb5e2ca5e8",
+      "0x42959df149c617c254c1251d5a8de7c1685bb1b22f45c141101693e55602fa09",
+      "0x6de189c40754432f2df201ac2c7b3d961e15adf01ba0ae020af881370b08260e"
+    ],
+    "regev_pk_digests": [
+      "0x44b592a02358a158065fc168f5be53c907dfb0cde5d06914293196eb9a8ed7cc",
+      "0xfa10fb6200d880cdcf430329850b760ed84118e826b20805f98838f3d68e8fca",
+      "0x33e2ab929addbb53f5d13ef4c8a46bf10618deb965392491d2dabf7642f01783"
+    ],
+    "recipients": [
+      "0x3333001033330010333300103333001033330010",
+      "0x3333001133330011333300113333001133330011",
+      "0x3333001233330012333300123333001233330012"
+    ]
+  },
+  "registration2": {
+    "channel_id": 2,
+    "bp_member_slot": 0,
+    "member_pk_gs": [
+      "0x198ecb0e013efe79d27b5bc55c4d673e9f8cf60db46bb4babcdd0b1a98260ffe",
+      "0x065c01ba0cfe56ce4fc9bdb9acd7acf9377be6dfa9681ccd15e9bc71194c8b37",
+      "0x117807c337e2b3906c7d00ac3172f006f468375c98a6b5278fc83fc3374d231d"
+    ],
+    "member_pk_bs": [
+      "0x6890a6674cc50a4430ba7d4e146da165299f51f04c6f54405ceb13e41d50716a",
+      "0x5c9011186c299ab619f582cd56396d2929cf2f9902bd0a823a83706255ce16e4",
+      "0x341f37b53e093e092c8204dc3ae29d1f771b12fd4cd53d0356c8cf3e2e471f0f"
+    ],
+    "regev_pk_digests": [
+      "0x3c97dd6ea43a1b94eb2f407c9a5853c75c4cd9c5858c9c0e083905b8289d9040",
+      "0x676527d75bcf79f2d5a95e79ee6277bd20b75e79589702f76080a92a5ab70ec1",
+      "0x190a1a631718980b919cece22ac4c81e748620da51b02844f30e5c23a3f774c8"
+    ],
+    "recipients": [
+      "0x3333002033330020333300203333002033330020",
+      "0x3333002133330021333300213333002133330021",
+      "0x3333002233330022333300223333002233330022"
+    ]
+  },
+  "deposit_reg": {
+    "depositor": "0x0a98602f6bc4cb1de7d34c780da2f210c3f35a99",
+    "recipient": "0x016819e6c507451e5508df1e24600f8716b1ef2ef155ac97b7764fc0c97a6fe9",
+    "token_index": 55,
+    "amount": "1000000",
+    "aux_data": "0x0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "deposit_other": {
+    "depositor": "0x0a98602f6bc4cb1de7d34c780da2f210c3f35a99",
+    "recipient": "0x01d0f6c8f7f796df09bce6140822821239a7d0b8943a48f466b2d1355acfdf76",
+    "token_index": 99,
+    "amount": "1000000",
+    "aux_data": "0x0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "blocks": [
+    {
+      "channel_id": 0,
+      "timestamp": 0,
+      "tx_tree_root": "0x0000000000000000000000000000000000000000000000000000000000000000",
+      "key_ids": [
+        0,
+        0
+      ],
+      "block_number": 1
+    },
+    {
+      "channel_id": 0,
+      "timestamp": 0,
+      "tx_tree_root": "0x0000000000000000000000000000000000000000000000000000000000000000",
+      "key_ids": [
+        0,
+        0
+      ],
+      "block_number": 2
+    },
+    {
+      "channel_id": 0,
+      "timestamp": 0,
+      "tx_tree_root": "0x0000000000000000000000000000000000000000000000000000000000000000",
+      "key_ids": [
+        0,
+        0
+      ],
+      "block_number": 3
+    },
+    {
+      "channel_id": 0,
+      "timestamp": 0,
+      "tx_tree_root": "0x0000000000000000000000000000000000000000000000000000000000000000",
+      "key_ids": [
+        0,
+        0
+      ],
+      "block_number": 4
+    },
+    {
+      "channel_id": 1,
+      "timestamp": 1,
+      "tx_tree_root": "0x09fc6922603de8cccc8b12cdba90a36830be596b20fe1eade6f0dd47bbd7388e",
+      "key_ids": [
+        1,
+        0
+      ],
+      "block_number": 5
+    }
+  ],
+  "vpis": {
+    "initial_block_number": 0,
+    "initial_block_chain": "0x0000000000000000000000000000000000000000000000000000000000000000",
+    "initial_ext_commitment": "0x65fab2e06add194475e8e31c05e3765d286956d7297ab88e008e9c223391c70e",
+    "final_block_number": 5,
+    "final_block_chain": "0x4be1aee2c91d589ed32a7041ddf1f10f51ad22b10a8e270d92ec5fe9bf1b90df",
+    "final_ext_commitment": "0x622f956eb4043a3acc8430d32971d47be50b9d52bb676a66b033ca7560bb4452",
+    "prover": "0x0000000000000000000000000000000000000000"
+  },
+  "close_nonce": 1,
+  "final_epoch": 3,
+  "final_small_block_number": 7,
+  "close_freeze_nonce": 1,
+  "final_channel_state_digest": "0x02bf8f816c6f701cea8ee49746b0d6de110b5555ea1c2f9a052d727da8f3449f",
+  "final_balance_state_h1": "0x739264cfb8d278081bab2d18564ad266d2d47180e3702895e53239180c7fbb89",
+  "channel_fund_amounts": [
+    "0",
+    "0",
+    "0",
+    "0",
+    "0",
+    "0",
+    "0",
+    "0",
+    "0",
+    "0"
+  ],
+  "token_registry": [
+    0,
+    55,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+  ],
+  "token_count": 2,
+  "channel_fund_intmax_state_root": "0x65fab2e06add194475e8e31c05e3765d286956d7297ab88e008e9c223391c70e",
+  "burn_tx_hash": "0x0000000000000000000000000000000000000000000000000000000000000000",
+  "close_withdrawal_digest": "0x6e242f3402f51b2bff473654c852fa083c54f45b04283f1263cdcd280ef73b9e",
+  "snapshot_medium_block_number": 0,
+  "final_state_version": 9,
+  "final_settled_tx_chain": "0x0000000000000000000000000000000000000000000000000000000000000000",
+  "final_settled_tx_accumulator_root": "0x0000000000000000000000000000000000000000000000000000000000000000",
+  "initial_balance_commitment": "0x7bd1c51bd16ae007cb6e79a82fed217a632de48b27a5d368ba8bc0d56c5e15b3",
+  "other_nullifier": "0x099aeb82ac4b7a1e87b0cc841804061a9dab530954ad789149454278f8caf8af",
+  "reg_nullifier": "0xfd00a50eb7288d74275d09f21a4cbcbb230910142efcb343c43e9f162ab80f89",
+  "reg_next_commitment": "0x3ada5398328983dfb243b3d7c5c27b5959f3968b4c85ff9d074bc07056b7c13a"
+}

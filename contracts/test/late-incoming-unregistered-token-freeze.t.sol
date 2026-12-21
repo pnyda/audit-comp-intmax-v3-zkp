@@ -88,19 +88,16 @@ contract PoC_LateIncomingUnregisteredTokenFreeze is Test {
         settlementVerifier = new ChannelSettlementVerifier(closeMle, validityMle, lateIncomingMle, backingMle);
         materializer = new CloseFundingMaterializer(rollup, backingMle, lateIncomingMle, backingMle);
 
-        // Register channels 1 and 2 on the rollup and bind channel 2's manager at head 0
-        // BEFORE registering ERC-20 tokens (since `registerToken` closes the materializer install window).
-        _registerChannel(desc, ".registration1");
-        _registerChannel(desc, ".registration2");
-        manager = _deployManager(desc, ".registration2");
-        rollup.registerSettlementManager(address(manager));
-        assertEq(materializer.lastPostedBlock(channelId), 0, "channel 2 bound at head 0");
-
-        // Register real ERC-20 tokens TOKEN (55) and OTHER_TOKEN (99) on the real rollup.
+        // Register real ERC-20 tokens TOKEN (55) and OTHER_TOKEN (99) on the real rollup
+        // after installing the materializer, then advance through blocks 1..=5 in the exact
+        // order proven by the real Validity MLE circuit:
+        //   Block 1: registerChannel(1)
+        //   Block 2: registerChannel(2)
+        //   Block 3: deposit TOKEN (55)
+        //   Block 4: deposit OTHER_TOKEN (99)
+        //   Block 5: ch1 -> ch2 transfer
         token = new SimpleERC20("Registered Channel Token");
         otherToken = new SimpleERC20("Unregistered In Channel Token");
-        rollup.registerToken(tokenIdx, address(token));
-        rollup.registerToken(otherTokenIdx, address(otherToken));
 
         // Advance the real rollup through blocks 1..=5 and finalize with real Validity MLE + KZG.
         _postAndFinalizeLifecycle(desc, pocDir);
@@ -162,9 +159,21 @@ contract PoC_LateIncomingUnregisteredTokenFreeze is Test {
         bytes32 proofHash = keccak256(vproof);
         uint32 proofLength = uint32(vproof.length);
 
-        // Block 1 (reg ch1), Block 2 (reg ch2)
+        // Block 1 (reg ch2 + bind ch2's manager at genesis head 0 so materializer installs
+        // before any tokens are registered and lastPostedBlock[2] == 0)
+        _registerChannel(desc, ".registration2");
+        manager = _deployManager(desc, ".registration2");
+        rollup.registerSettlementManager(address(manager));
+        assertEq(materializer.lastPostedBlock(channelId), 0, "channel 2 bound at head 0");
         _postRound(desc, 0, proofHash, proofLength, finalRoot);
+
+        // Block 2 (reg ch1)
+        _registerChannel(desc, ".registration1");
         _postRound(desc, 1, proofHash, proofLength, finalRoot);
+
+        // Register real ERC-20 tokens TOKEN (55) and OTHER_TOKEN (99), then deposit into Blocks 3 & 4.
+        rollup.registerToken(tokenIdx, address(token));
+        rollup.registerToken(otherTokenIdx, address(otherToken));
 
         // Real ERC-20 deposit of TOKEN (55) -> Block 3
         _depositErc20(desc, ".deposit_reg", token);
@@ -316,8 +325,9 @@ contract PoC_LateIncomingUnregisteredTokenFreeze is Test {
         bytes32 nfOk = vm.parseJsonBytes32(desc, ".reg_nullifier");
         materializer.claimLateIncoming(manager, regProof);
         manager.pullChannelTokenFunds(tokenIdx);
+        bytes32 claimKey = _key(nfOk);
         vm.prank(alice);
-        manager.claimWithdrawalCredit(_key(nfOk));
+        manager.claimWithdrawalCredit(claimKey);
         assertEq(token.balanceOf(alice), transferAmount, "alice received real registered ERC-20");
         assertEq(rollup.escrowedByToken(tokenIdx), 0, "registered token escrow drained");
     }

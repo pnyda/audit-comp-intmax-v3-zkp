@@ -71,7 +71,7 @@ contract UnrecordedPendingChainsPairRegistrationWedgeTest is Test {
         });
     }
 
-    function _mockBlob() internal {
+    function _attachBlobHash() internal {
         bytes32[] memory h = new bytes32[](1);
         h[0] = bytes32(uint256(0x01 << 248) | uint256(1));
         vm.blobhashes(h);
@@ -161,7 +161,7 @@ contract UnrecordedPendingChainsPairRegistrationWedgeTest is Test {
         // Posting the honest (but mis-ordered) producer block reverts: no checkpoint for (0, R1).
         uint64 expectedBlockNumber = rollup.blockNumber();
         bytes32 expectedBlockHash = rollup.blockHashChain();
-        _mockBlob();
+        _attachBlobHash();
         vm.expectRevert(IntmaxRollup.PendingChainsMoved.selector);
         rollup.postBlockAndSubmitGuarded{value: 1 ether}(
             _batch(),
@@ -176,7 +176,7 @@ contract UnrecordedPendingChainsPairRegistrationWedgeTest is Test {
         // 5. Substituting the live pin causes L1 to accept the post and assign the
         //    deposit-advanced chain D_att to block 1, diverging from the proof built over 0
         //    (so finalize() rejects with FinalBlockChainMismatch).
-        _mockBlob();
+        _attachBlobHash();
         rollup.postBlockAndSubmitGuarded{value: 1 ether}(
             _batch(),
             bytes32(uint256(2)),
@@ -206,7 +206,7 @@ contract UnrecordedPendingChainsPairRegistrationWedgeTest is Test {
         rollup.deposit(bytes32(uint256(0xBB)), 0, 0, bytes32(0));
         uint64 bn = rollup.blockNumber();
         bytes32 bh = rollup.blockHashChain();
-        _mockBlob();
+        _attachBlobHash();
         vm.expectRevert(IntmaxRollup.PendingChainsMoved.selector);
         rollup.postBlockAndSubmitGuarded{value: 1 ether}(
             _batch(), bytes32(uint256(1)), 1, bytes32(uint256(9)), stalePin, bn, bh
@@ -217,7 +217,7 @@ contract UnrecordedPendingChainsPairRegistrationWedgeTest is Test {
         b[0] = IntmaxRollup.SubBlock({channelId: 0, timestamp: 1, txTreeRoot: bytes32(0), keyIds: new uint32[](0)});
         b[1] = IntmaxRollup.SubBlock({channelId: 0, timestamp: 2, txTreeRoot: bytes32(0), keyIds: new uint32[](0)});
         bytes32 livePin = rollup.pendingChainsPin();
-        _mockBlob();
+        _attachBlobHash();
         rollup.postBlockAndSubmitGuarded{value: 1 ether}(
             b, bytes32(uint256(3)), 1, bytes32(uint256(11)), livePin, bn, bh
         );
